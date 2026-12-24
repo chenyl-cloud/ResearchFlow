@@ -18,6 +18,6 @@
 - 分块状态仅包含编号、是否成功、字符数和可选错误类型。分析接口不再返回 `raw_content`。默认导出不附全文。
 - 增加 [Python 测试](tests/test_v121_contracts.py) 和 [浏览器测试](tests/run_browser_tests.cjs)。本轮模型调用由本机模拟，未重新验收真实服务。
 
-## [v1.2.0](https://github.com/chenyl-cloud/ResearchFlow_v1.2/releases/tag/v1.2.0)
+## [v1.2.0](https://github.com/chenyl-cloud/ResearchFlow/releases/tag/v1.2.0)
 
 引入 13 个讲解模块、PDF 与 DOCX 支持、长文分块和证据地图。保留当时的[重构规格](docs/ResearchFlow_v1.2_论文讲解型助手重构规格.md)及[验收记录](docs/ResearchFlow_v1.2_最终验收与使用说明.md)。当前安装、发送内容和密钥管理请以 [README](README.md) 为准。
