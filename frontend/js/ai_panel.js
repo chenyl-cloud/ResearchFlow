@@ -44,6 +44,8 @@ AIPanel.init = function () {
   AIPanel._els.toStep2Btn = document.getElementById("toStep2Btn");
   AIPanel._els.glmKeyHint = document.getElementById("glmKeyHint");
 
+  var selected = document.querySelector('input[name="provider"]:checked');
+  if (selected && selected.value) AIPanel.currentProvider = selected.value;
   AIPanel._bindEvents();
   AIPanel._setDefaultModel();
   AIPanel._refreshKeyStatus();
@@ -58,6 +60,9 @@ AIPanel._bindEvents = function () {
   for (var i = 0; i < AIPanel._els.providerRadios.length; i++) {
     AIPanel._els.providerRadios[i].addEventListener("change", function (evt) {
       AIPanel.currentProvider = evt.target.value;
+      AIPanel._els.apiKeyInput.value = "";
+      AIPanel.hasKey = false;
+      AIPanel._updateNextButton();
       AIPanel._setDefaultModel();
       AIPanel._refreshKeyStatus();
       AIPanel._updateProviderHint();
@@ -67,6 +72,7 @@ AIPanel._bindEvents = function () {
   if (AIPanel._els.modelInput) {
     AIPanel._els.modelInput.addEventListener("input", function () {
       AIPanel.currentModel = AIPanel._els.modelInput.value.trim();
+      AIPanel._updateNextButton();
     });
   }
 
@@ -123,6 +129,10 @@ AIPanel._setStatus = function (message, cssClass) {
   AIPanel._els.keyStatus.style.display = "";
   AIPanel._els.keyStatus.className = "key-status " + (cssClass || "");
   AIPanel._els.keyStatus.textContent = (message != null) ? message : "";
+  var feedback = document.getElementById("clearKeyFeedback");
+  if (feedback && typeof App !== "undefined" && App.currentStep === 10) {
+    feedback.textContent = message;
+  }
 };
 
 /**
@@ -130,7 +140,10 @@ AIPanel._setStatus = function (message, cssClass) {
  */
 AIPanel._updateNextButton = function () {
   if (!AIPanel._els.toStep2Btn) return;
-  AIPanel._els.toStep2Btn.disabled = !AIPanel.hasKey;
+  var ready = AIPanel.hasKey && !!AIPanel.currentModel;
+  AIPanel._els.toStep2Btn.disabled = !ready || !!AIPanel.busy;
+  AIPanel._els.testConnBtn.disabled = !ready || !!AIPanel.busy;
+  AIPanel._els.clearKeyBtn.disabled = !AIPanel.hasKey || !!AIPanel.busy;
 };
 
 // =========================================================================
@@ -141,89 +154,53 @@ AIPanel._updateNextButton = function () {
  * 设置 API Key：将 Key 发送至后端内存，立即清空输入框。
  */
 AIPanel._setKey = function () {
-  if (!AIPanel.currentProvider) {
-    AIPanel._setStatus("请先选择 AI 提供商", "status-warning");
+  var value = AIPanel._els.apiKeyInput.value.trim();
+  if (!value) {
+    AIPanel._setStatus("请先输入密钥。", "status-warning");
     return;
   }
-
-  var apiKey = AIPanel._els.apiKeyInput.value;
-  if (!apiKey || !apiKey.trim()) {
-    AIPanel._setStatus("请输入 API Key", "status-warning");
-    return;
-  }
-
-  AIPanel._setStatus("正在设置 Key...", "status-info");
-
-  fetch("/api/keys/" + encodeURIComponent(AIPanel.currentProvider), {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ apiKey: apiKey.trim() })
-  })
-    .then(function (res) {
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      return res.json();
-    })
-    .then(function (data) {
-      AIPanel._els.apiKeyInput.value = "";
-      if (data && data.status === "ok") {
-        AIPanel.hasKey = true;
-        AIPanel._setStatus("Key 设置成功（仅保存在后端内存）", "status-success");
-        AIPanel._updateNextButton();
-      } else {
-        AIPanel._setStatus("Key 设置失败：" + ((data && data.message) ? data.message : "未知错误"), "status-error");
-      }
-    })
-    .catch(function (err) {
-      AIPanel._els.apiKeyInput.value = "";
-      AIPanel._setStatus("设置 Key 失败：" + (err.message || err) + "（请确认本地后端已启动）", "status-error");
-    });
+  AIPanel._els.apiKeyInput.value = "";
+  return AIPanel._updateKey("POST", value);
 };
 
-/**
- * 清除 API Key：通知后端删除内存中的 Key。
- */
 AIPanel._clearKey = function () {
-  if (!AIPanel.currentProvider) {
-    AIPanel._setStatus("请先选择 AI 提供商", "status-warning");
-    return;
+  return AIPanel._updateKey("DELETE");
+};
+
+AIPanel.clearKey = AIPanel._clearKey;
+
+AIPanel._setBusy = function (value) {
+  AIPanel.busy = value;
+  var els = AIPanel._els;
+  [els.setKeyBtn, els.modelInput, els.apiKeyInput, document.getElementById("clearKeyStep10Btn")]
+    .forEach(function (el) { if (el) el.disabled = value; });
+  Array.from(els.providerRadios || []).forEach(function (el) { el.disabled = value; });
+  AIPanel._updateNextButton();
+};
+
+AIPanel._updateKey = async function (method, key) {
+  if (AIPanel.busy) return;
+  AIPanel._setBusy(true);
+  var set = method === "POST";
+  var options = { method: method };
+  if (set) {
+    options.headers = { "Content-Type": "application/json" };
+    options.body = JSON.stringify({ apiKey: key });
   }
-
-  AIPanel._setStatus("正在清除 Key...", "status-info");
-
-  fetch("/api/keys/" + encodeURIComponent(AIPanel.currentProvider), {
-    method: "DELETE"
-  })
-    .then(function (res) {
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      return res.json();
-    })
-    .then(function (data) {
-      AIPanel._els.apiKeyInput.value = "";
-      if (data && data.status === "ok") {
-        AIPanel.hasKey = false;
-        AIPanel._setStatus("Key 已清除", "status-success");
-        AIPanel._updateNextButton();
-      } else {
-        AIPanel._setStatus("清除 Key 失败：" + ((data && data.message) ? data.message : "未知错误"), "status-error");
-      }
-    })
-    .catch(function (err) {
-      AIPanel._setStatus("清除 Key 失败：" + (err.message || err) + "（请确认本地后端已启动）", "status-error");
-    });
+  AIPanel._setStatus(set ? "正在设置…" : "正在清除…", "status-info");
+  try {
+    var res = await fetch("/api/keys/" + encodeURIComponent(AIPanel.currentProvider), options);
+    var data = await res.json();
+    if (!res.ok || data.status !== "ok") throw new Error("key");
+    AIPanel.hasKey = set;
+    AIPanel._setStatus(set ? "已设置密钥，仅在当前服务进程中有效。" : "已清除当前服务的密钥。", "status-success");
+  } catch (err) {
+    AIPanel._setStatus(set ? "密钥未能设置，请检查本机服务和密钥。" : "未能确认清除，请检查本机服务。", "status-error");
+  } finally {
+    AIPanel._setBusy(false);
+  }
 };
 
-/**
- * 公共方法：清除当前 Provider 的 Key（供其他模块调用）。
- */
-AIPanel.clearKey = function () {
-  AIPanel._clearKey();
-};
-
-/**
- * 根据 error_type 返回中文错误类型描述。
- * @param {string} errorType
- * @returns {string}
- */
 AIPanel._formatErrorType = function (errorType) {
   var typeMap = {
     rate_limited: "请求频率受限",
@@ -262,106 +239,44 @@ AIPanel._extractErrorMessage = function (data, fallback) {
  * - 显示后端返回的真实错误信息
  * - 不自动重试、不自动切换 Provider、不清除 Key
  */
-AIPanel._testConnection = function () {
-  if (!AIPanel.currentProvider) {
-    AIPanel._setStatus("请先选择 AI 提供商", "status-warning");
-    return;
-  }
-
-  var model = AIPanel._els.modelInput.value.trim();
-  if (!model) {
-    AIPanel._setStatus("请输入模型名称", "status-warning");
-    return;
-  }
-
-  // 防止连续点击
-  var btn = AIPanel._els.testConnBtn;
-  if (btn && btn.disabled) return;
-  if (btn) btn.disabled = true;
-
-  AIPanel._setStatus("正在测试连接...", "status-info");
-
-  fetch("/api/providers/test", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      provider: AIPanel.currentProvider,
-      model: model
-    })
-  })
-    .then(function (res) {
-      // HTTP 非 2xx 时也读取 JSON 响应
-      return res.json().then(function (data) {
-        if (res.ok && data && data.status === "ok") {
-          AIPanel.hasKey = true;
-          AIPanel._setStatus(
-            "连接测试成功（" + (data.provider || AIPanel.currentProvider) + "）",
-            "status-success"
-          );
-          AIPanel._updateNextButton();
-        } else {
-          AIPanel.hasKey = false;
-          var msg = AIPanel._extractErrorMessage(data, "连接测试失败");
-          var typeLabel = AIPanel._formatErrorType(data && data.error_type);
-          var fullMsg = typeLabel ? "[" + typeLabel + "] " + msg : msg;
-          AIPanel._setStatus(fullMsg, "status-error");
-          AIPanel._updateNextButton();
-        }
-      }).catch(function () {
-        // JSON 解析失败，显示 HTTP 状态
-        AIPanel.hasKey = false;
-        AIPanel._setStatus("连接测试失败：HTTP " + res.status, "status-error");
-        AIPanel._updateNextButton();
-      });
-    })
-    .catch(function (err) {
-      AIPanel.hasKey = false;
-      AIPanel._setStatus("连接测试失败：" + (err.message || err), "status-error");
-      AIPanel._updateNextButton();
-    })
-    .finally(function () {
-      if (btn) btn.disabled = false;
+AIPanel._testConnection = async function () {
+  if (AIPanel.busy || !AIPanel.hasKey || !AIPanel.currentModel) return;
+  AIPanel._setBusy(true);
+  AIPanel._setStatus("正在测试连接…", "status-info");
+  try {
+    var res = await fetch("/api/providers/test", {
+      method: "POST", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ provider: AIPanel.currentProvider, model: AIPanel.currentModel })
     });
+    var data = await res.json();
+    if (res.ok && data.status === "ok") {
+      AIPanel._setStatus("已连接 " + (data.model || AIPanel.currentModel), "status-success");
+    } else {
+      AIPanel._setStatus(AIPanel._extractErrorMessage(data, "连接测试失败"), "status-error");
+    }
+  } catch (err) {
+    AIPanel._setStatus("连接测试失败，请检查本机服务。", "status-error");
+  } finally {
+    AIPanel._setBusy(false);
+  }
 };
 
-/**
- * 查询后端 Key 状态（不返回 Key 本身，仅返回是否已设置）。
- */
-AIPanel._refreshKeyStatus = function () {
-  if (!AIPanel.currentProvider) return;
-
-  fetch("/api/keys/" + encodeURIComponent(AIPanel.currentProvider) + "/status", {
-    method: "GET"
-  })
-    .then(function (res) {
-      if (!res.ok) throw new Error("HTTP " + res.status);
-      return res.json();
-    })
-    .then(function (data) {
-      if (data && data.hasKey) {
-        AIPanel.hasKey = true;
-        AIPanel._setStatus("Key 状态：已设置（" + (data.provider || AIPanel.currentProvider) + "）", "status-success");
-      } else {
-        AIPanel.hasKey = false;
-        AIPanel._setStatus("Key 状态：未设置", "status-warning");
-      }
-      AIPanel._updateNextButton();
-    })
-    .catch(function (err) {
-      AIPanel.hasKey = false;
-      AIPanel._setStatus("无法查询 Key 状态：" + (err.message || err) + "（请确认本地后端已启动）", "status-error");
-      AIPanel._updateNextButton();
-    });
+AIPanel._refreshKeyStatus = async function () {
+  AIPanel._setBusy(true);
+  try {
+    var res = await fetch("/api/keys/" + encodeURIComponent(AIPanel.currentProvider) + "/status");
+    if (!res.ok) throw new Error("status");
+    AIPanel.hasKey = !!(await res.json()).hasKey;
+    AIPanel._setStatus(AIPanel.hasKey ? "本机服务中已有当前模型服务的密钥。" : "尚未设置密钥",
+      AIPanel.hasKey ? "status-success" : "status-info");
+  } catch (err) {
+    AIPanel.hasKey = false;
+    AIPanel._setStatus("无法查询密钥状态，请确认本机服务已启动。", "status-error");
+  } finally {
+    AIPanel._setBusy(false);
+  }
 };
 
-// =========================================================================
-// 6. 公共方法：获取当前配置
-// =========================================================================
-
-/**
- * 获取当前 Provider。
- * @returns {string}
- */
 AIPanel.getProvider = function () {
   return AIPanel.currentProvider;
 };

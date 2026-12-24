@@ -97,6 +97,17 @@ DocumentImporter._bindEvents = function () {
 };
 
 DocumentImporter._switchImportTab = function (tabName) {
+  // Never submit hidden text after the user switches between file and paste.
+  var selectedFile = DocumentImporter._els.fileInput.files[0];
+  DocumentImporter.currentFile = null;
+  DocumentImporter.currentFileData = null;
+  DocumentImporter.currentFileText = null;
+  DocumentImporter.importType = null;
+  DocumentImporter._enableNextStep(false);
+  DocumentImporter._setImportStatus("", "info");
+  if (tabName === "paste") DocumentImporter._updatePasteCharCount();
+  else if (selectedFile) DocumentImporter._handleFile(selectedFile);
+  else DocumentImporter._els.fileInfo.style.display = "none";
   var tabs = document.querySelectorAll(".import-tab");
   for (var i = 0; i < tabs.length; i++) {
     var tab = tabs[i];
@@ -125,7 +136,8 @@ DocumentImporter._updatePasteCharCount = function () {
   var len = DocumentImporter._els.pasteInput.value.length;
   DocumentImporter._els.pasteCharCount.textContent = "字符数：" + len;
 
-  if (len > 0 && len <= DocumentImporter._MAX_PASTE_LENGTH) {
+  DocumentImporter._setImportStatus(len > DocumentImporter._MAX_PASTE_LENGTH ? "文本超过 200,000 字符上限。" : "", "error");
+  if (len <= DocumentImporter._MAX_PASTE_LENGTH && DocumentImporter._els.pasteInput.value.trim()) {
     DocumentImporter.importType = "paste";
     DocumentImporter.currentFile = null;
     DocumentImporter.currentFileText = DocumentImporter._els.pasteInput.value;
@@ -136,6 +148,12 @@ DocumentImporter._updatePasteCharCount = function () {
 };
 
 DocumentImporter._handleFile = function (file) {
+  DocumentImporter._enableNextStep(false);
+  DocumentImporter._els.fileInfo.style.display = "none";
+  DocumentImporter.importType = null;
+  DocumentImporter.currentFile = null;
+  DocumentImporter.currentFileData = null;
+  DocumentImporter.currentFileText = null;
   var fileName = file.name || "";
   var ext = fileName.split(".").pop().toLowerCase();
 
@@ -158,7 +176,6 @@ DocumentImporter._handleFile = function (file) {
     return;
   }
 
-  DocumentImporter.currentFile = file;
   DocumentImporter.importType = ext;
   DocumentImporter._showFileInfo(file);
   DocumentImporter._setImportStatus("文件已选择：" + fileName, "success");
@@ -172,9 +189,11 @@ DocumentImporter._handleFile = function (file) {
 
 DocumentImporter._readTextFile = function (file) {
   DocumentImporter._setImportStatus("正在读取文件...", "info");
+  DocumentImporter.currentFile = file;
   var reader = new FileReader();
 
   reader.onload = function (e) {
+    if (DocumentImporter.currentFile !== file) return;
     var text = e.target.result;
     if (typeof text !== "string") {
       DocumentImporter._setImportStatus("文件内容无法读取为文本", "error");
@@ -187,6 +206,7 @@ DocumentImporter._readTextFile = function (file) {
   };
 
   reader.onerror = function () {
+    if (DocumentImporter.currentFile !== file) return;
     DocumentImporter._setImportStatus("文件读取失败", "error");
     DocumentImporter._enableNextStep(false);
   };
@@ -196,9 +216,11 @@ DocumentImporter._readTextFile = function (file) {
 
 DocumentImporter._readBinaryFile = function (file) {
   DocumentImporter._setImportStatus("正在读取文件...", "info");
+  DocumentImporter.currentFile = file;
   var reader = new FileReader();
 
   reader.onload = function (e) {
+    if (DocumentImporter.currentFile !== file) return;
     var arrayBuffer = e.target.result;
     if (!arrayBuffer) {
       DocumentImporter._setImportStatus("文件读取失败", "error");
@@ -211,6 +233,7 @@ DocumentImporter._readBinaryFile = function (file) {
   };
 
   reader.onerror = function () {
+    if (DocumentImporter.currentFile !== file) return;
     DocumentImporter._setImportStatus("文件读取失败", "error");
     DocumentImporter._enableNextStep(false);
   };
@@ -432,6 +455,9 @@ DocumentImporter.clear = function () {
     DocumentImporter._els.pasteCharCount.textContent = "字符数：0";
   }
   DocumentImporter._enableNextStep(false);
+  if (DocumentImporter._els.fileInput && DocumentImporter._els.fileInput.files) {
+    DocumentImporter._switchImportTab("file");
+  }
 };
 
 DocumentImporter.getFullText = function () {

@@ -16,6 +16,7 @@
 var App = App || {};
 
 App.currentStep = 1;
+App.viewGeneration = 0;
 App.TOTAL_STEPS = 10;
 
 App.preprocessResult = null;       // /api/v12/preprocess 返回的 parsed_document
@@ -28,17 +29,10 @@ App.analysisCancelled = false;
 
 App._els = {};
 
+App.isSample = false;
+App.request = null;
 App._STEP_NAMES = [
-  "Provider 与 Key",
-  "文档导入",
-  "提取预览",
-  "质量确认",
-  "预处理摘要",
-  "AI 讲解设置",
-  "分块确认",
-  "分析进度",
-  "讲解结果",
-  "导出与清除"
+  "连接", "导入", "预览", "核对", "索引", "设置", "发送确认", "分析", "讲解", "导出"
 ];
 
 function safeSetText(element, text) {
@@ -59,11 +53,24 @@ function createElement(tag, text, className) {
 }
 
 App.init = function () {
+  if (App.initialized) return;
+  App.initialized = true;
   App._initDOMElements();
   App._renderStepIndicator();
   App._bindStepNavEvents();
   App._initSubmodules();
   App._goToStep(1);
+  safeSetText(document.getElementById("appVersion"), "v" + ResearchFlowVersion.VERSION);
+  document.getElementById("sampleBtn").addEventListener("click", ResearchFlowSample.open);
+  var status = document.getElementById("serviceStatus");
+  fetch("/api/health", { cache: "no-store" })
+    .then(function (res) { return res.json(); })
+    .then(function (data) {
+      var ready = data.status === "ok" && data.version === ResearchFlowVersion.VERSION;
+      status.classList.toggle("online", ready);
+      status.textContent = ready ? "本机服务已连接" : "版本不一致，请重启服务";
+    })
+    .catch(function () { status.textContent = "请先启动本机服务"; });
 };
 
 App._initDOMElements = function () {
@@ -86,6 +93,7 @@ App._initDOMElements = function () {
   App._els.clearKeyStep10Btn = document.getElementById("clearKeyStep10Btn");
   App._els.restartBtn = document.getElementById("restartBtn");
   App._els.toStep2Btn = document.getElementById("toStep2Btn");
+  App._els.toStep10Btn = document.getElementById("toStep10Btn");
 };
 
 App._initSubmodules = function () {
@@ -133,8 +141,14 @@ App._updateStepIndicator = function () {
   for (var i = 0; i < tracks.length; i++) {
     var step = parseInt(tracks[i].getAttribute("data-step"), 10);
     tracks[i].classList.remove("active", "completed");
+    if (tracks[i].removeAttribute) tracks[i].removeAttribute("aria-current");
     if (step === App.currentStep) {
       tracks[i].classList.add("active");
+      tracks[i].setAttribute("aria-current", "step");
+      var bar = App._els.stepTracks;
+      if (bar.scrollWidth > bar.clientWidth) {
+        bar.scrollLeft = tracks[i].offsetLeft - (bar.clientWidth - tracks[i].offsetWidth) / 2;
+      }
     } else if (step < App.currentStep) {
       tracks[i].classList.add("completed");
     }
@@ -155,10 +169,19 @@ App._bindStepNavEvents = function () {
     backToStep5Btn: 5,
     toStep7Btn: 7,
     backToStep6Btn: 6,
-    backToStep7Btn: 7,
     toStep10Btn: 10
   };
 
+  document.getElementById("backToStep7Btn").addEventListener("click", function () {
+    if (App.isSample) App._restart();
+    else App._goToStep(7);
+  });
+  document.getElementById("reviewAgainBtn").addEventListener("click", function () {
+    if (!App.isAnalyzing) App._goToStep(7);
+  });
+  document.getElementById("backToResultsBtn").addEventListener("click", function () {
+    if (App.explanationResult) App._goToStep(9);
+  });
   var btnIds = Object.keys(navButtons);
   for (var i = 0; i < btnIds.length; i++) {
     (function (btnId, targetStep) {
@@ -216,7 +239,7 @@ App._bindStepNavEvents = function () {
 
   if (App._els.clearDocBtn) {
     App._els.clearDocBtn.addEventListener("click", function () {
-      App._clearDocument();
+      App._restart();
     });
   }
 
@@ -258,8 +281,42 @@ App._goToStep = function (stepNum) {
   }
 
   App.currentStep = stepNum;
+  App.viewGeneration++;
+  if (stepNum === 4) {
+    App._els.toStep5Btn.disabled = !App._els.qualityConfirm.checked || App._els.qualityConfirm.disabled;
+  }
+  if (stepNum === 6) document.getElementById("toStep7Btn").disabled = false;
+  var sampleMode = document.getElementById("sampleMode");
+  if (sampleMode) sampleMode.hidden = !App.isSample;
+  if (App._els.stepTracks) App._els.stepTracks.hidden = App.isSample;
+  var cleanup = document.getElementById("keyCleanup");
+  if (cleanup) cleanup.hidden = App.isSample;
+  safeSetText(document.getElementById("backToStep7Btn"), App.isSample ? "← 返回首页" : "← 返回发送确认");
+  if (stepNum === 6) {
+    safeSetText(App._els.configProvider, AIPanel.currentProvider.toUpperCase());
+    safeSetText(App._els.configModel, AIPanel.currentModel);
+    safeSetText(document.getElementById("planError"), "");
+  }
+  if (stepNum === 7) {
+    var short = App.chunkPlan && App.chunkPlan.is_short_document;
+    var details = short
+      ? "将发送提取的正文、带编号的原句和候选信息。"
+      : "将分批发送正文和对应原句，最后汇总各块摘要与引用编号。摘要可能引用原文。";
+    safeSetText(document.getElementById("sendScope"),
+      AIPanel.currentProvider.toUpperCase() + "  /  " + AIPanel.currentModel + "　" +
+      (App.parseResult && App.parseResult.truncated ? "当前文档仅提取了一部分。" : "") +
+      details + "不发送原始文件。请求失败不会自动重试。");
+    ChunkConfirm._resetConfirm();
+  }
+  if (stepNum === 9 && App._els.toStep10Btn) App._els.toStep10Btn.disabled = !App.explanationResult;
+  if (stepNum === 10 && App._els.includeFullText) App._els.includeFullText.checked = false;
   App._updateStepIndicator();
-  window.scrollTo({ top: 0, behavior: "smooth" });
+  window.scrollTo({ top: 0, behavior: "instant" });
+  var heading = document.querySelector("#step" + stepNum + " h2");
+  if (heading && heading.focus) {
+    heading.tabIndex = -1;
+    heading.focus({ preventScroll: true });
+  }
 };
 
 // ============================================================
@@ -269,7 +326,15 @@ App._goToStep = function (stepNum) {
 App._parseAndGoToStep3 = function () {
   if (typeof DocumentImporter === "undefined") return;
 
+  if (App.importBusy) return;
+  App.importBusy = true;
+  var view = App.viewGeneration;
+  var inputPanel = document.querySelector("#step2 .import-options");
+  if (inputPanel) inputPanel.inert = true;
   DocumentImporter.parseDocument(function (err, doc) {
+    App.importBusy = false;
+    if (inputPanel) inputPanel.inert = false;
+    if (view !== App.viewGeneration || App.currentStep !== 2) return;
     if (err) {
       return;
     }
@@ -302,7 +367,7 @@ App._renderExtractionPreview = function (doc) {
     summaryItems = [
       { value: doc.total_pages || 0, label: "总页数" },
       { value: App._formatNumber(doc.total_chars || 0), label: "总字符数" },
-      { value: doc.extraction_quality || "unknown", label: "提取质量" },
+      { value: ({good: "良好", poor: "较差", empty: "空白"})[doc.extraction_quality] || "待核对", label: "提取质量" },
       { value: doc.is_scanned ? "是" : "否", label: "扫描件" }
     ];
   } else if (importType === "docx") {
@@ -352,8 +417,10 @@ App._renderPdfPreview = function (container, pages) {
     pageDiv.className = "preview-page";
     if (i === 0) pageDiv.classList.add("expanded");
 
-    var header = document.createElement("div");
+    var header = document.createElement("button");
+    header.type = "button";
     header.className = "preview-page-header";
+    header.setAttribute("aria-expanded", i === 0 ? "true" : "false");
 
     var title = document.createElement("span");
     title.className = "preview-page-title";
@@ -383,7 +450,7 @@ App._renderPdfPreview = function (container, pages) {
 
     (function (div) {
       header.addEventListener("click", function () {
-        div.classList.toggle("expanded");
+        this.setAttribute("aria-expanded", String(div.classList.toggle("expanded")));
       });
     })(pageDiv);
 
@@ -428,7 +495,7 @@ App._renderTextPreview = function (container, paragraphs) {
 
     var metaEl = document.createElement("div");
     metaEl.className = "preview-block-meta";
-    metaEl.textContent = "段落 " + (p.index || (i + 1)) + "（" + (p.char_count || 0) + " 字符）";
+    metaEl.textContent = "段落 " + (i + 1) + "（" + (p.char_count || 0) + " 字符）";
     pDiv.appendChild(metaEl);
 
     var textEl = document.createElement("div");
@@ -447,7 +514,7 @@ App._checkQualityAndSetupConfirm = function (doc) {
   if (!warningEl || !confirmEl || !nextBtn) return;
 
   // 后端字段：extraction_quality (good/poor/empty)，is_scanned
-  var quality = doc.extraction_quality || "good";
+  var quality = doc.total_chars === 0 ? "empty" : (doc.extraction_quality || "good");
   var isScanned = !!doc.is_scanned;
 
   warningEl.style.display = "none";
@@ -470,12 +537,16 @@ App._checkQualityAndSetupConfirm = function (doc) {
       blockReason = "提取质量较差（" + quality + "）。";
     }
     warningEl.textContent = "⚠️ " + blockReason + "建议使用粘贴文本方式导入，或更换为文本型 PDF/DOCX。";
-    // 允许用户查看但仍可继续（仅用于浏览），但 toStep5 仍由 checkbox 控制
-    confirmEl.disabled = false;
+    confirmEl.disabled = true;
+  } else if (doc.truncated) {
+    warningEl.style.display = "";
+    warningEl.classList.add("warning");
+    warningEl.textContent = "只提取了部分文档。" + (doc.warning || "") +
+      " 继续将仅分析预览内容，若要覆盖全文请分段导入。";
   } else if (quality === "good") {
     warningEl.style.display = "";
     warningEl.classList.add("success");
-    warningEl.textContent = "✓ 提取质量良好，请确认后继续。";
+    warningEl.textContent = (doc.warning || "已提取正文。") + " 请核对预览后继续。";
   }
 };
 
@@ -505,8 +576,14 @@ App._runPreprocessAndGo = function () {
     return;
   }
 
+  var view = App.viewGeneration;
+  App._els.toStep5Btn.disabled = true;
   App._runPreprocess(preprocessInput, function (err, parsedDocument) {
+    if (view !== App.viewGeneration) return;
+    App._els.toStep5Btn.disabled = !App._els.qualityConfirm.checked;
+    if (!App._els.qualityConfirm.checked) return;
     if (err) {
+      App._showPreprocessError(err.error);
       return;
     }
     App.preprocessResult = parsedDocument;
@@ -520,6 +597,12 @@ App._runPreprocessAndGo = function () {
 };
 
 App._showPreprocessError = function (message) {
+  var alert = document.getElementById("qualityWarning");
+  if (alert) {
+    alert.style.display = "";
+    alert.className = "quality-warning error";
+    alert.textContent = message;
+  }
   var warningsEl = document.getElementById("preprocessWarnings");
   if (warningsEl) {
     warningsEl.style.display = "";
@@ -548,13 +631,11 @@ App._runPreprocess = function (preprocessInput, callback) {
         if (callback) callback(null, data.parsed_document);
       } else {
         var errMsg = (data && data.message) ? data.message : "预处理失败";
-        App._showPreprocessError(errMsg);
         if (callback) callback({ error: errMsg }, null);
       }
     })
     .catch(function (err) {
       var msg = App._formatNetworkError(err);
-      App._showPreprocessError("预处理请求失败：" + msg);
       if (callback) callback({ error: msg }, null);
     });
 };
@@ -658,8 +739,14 @@ App._prepareChunksAndGo = function () {
   }
 
   // 长文档：调用后端 chunk-plan，前端不再独立分块
+  var view = App.viewGeneration;
+  var next = document.getElementById("toStep7Btn");
+  if (next) next.disabled = true;
   App._fetchChunkPlan(App.preprocessResult, function (err, plan) {
+    if (view !== App.viewGeneration) return;
+    if (next) next.disabled = false;
     if (err) {
+      App._showChunkPlanError(err.error);
       return;
     }
     // 标记为长文档（chunk-plan 返回的 total_chunks 应 > 1）
@@ -674,6 +761,7 @@ App._prepareChunksAndGo = function () {
 };
 
 App._showChunkPlanError = function (message) {
+  safeSetText(document.getElementById("planError"), message);
   var summaryEl = document.getElementById("chunkSummary");
   if (summaryEl) {
     summaryEl.textContent = "";
@@ -699,13 +787,11 @@ App._fetchChunkPlan = function (parsedDocument, callback) {
         if (callback) callback(null, data);
       } else {
         var errMsg = (data && data.message) ? data.message : "分块计划失败";
-        App._showChunkPlanError(errMsg);
         if (callback) callback({ error: errMsg }, null);
       }
     })
     .catch(function (err) {
       var msg = App._formatNetworkError(err);
-      App._showChunkPlanError("分块计划请求失败：" + msg);
       if (callback) callback({ error: msg }, null);
     });
 };
@@ -739,6 +825,8 @@ App._startAnalysis = function () {
 
   App.isAnalyzing = true;
   App.analysisCancelled = false;
+  App.request = typeof AbortController === "function" ? new AbortController() : null;
+  App._toggleProgressActions(true);
 
   App._goToStep(8);
   App._resetProgress();
@@ -756,7 +844,7 @@ App._startAnalysis = function () {
 
   App._addProgressLog("开始 AI 讲解分析...", "info");
   App._addProgressLog("Provider: " + AIPanel.currentProvider + "，模型: " + AIPanel.currentModel, "info");
-  App._addProgressLog("总请求数: " + totalRequests, "info");
+  App._addProgressLog("预计模型调用 " + totalRequests + " 次", "info");
 
   // 真实进度展示（非 setTimeout 模拟）
   if (isShortDoc) {
@@ -771,136 +859,70 @@ App._startAnalysis = function () {
   }
 };
 
-App._runSingleAnalysis = function () {
+App._requestOptions = function (chunked) {
   var payload = {
     provider: AIPanel.currentProvider,
     model: AIPanel.currentModel,
     parsed_document: App.preprocessResult,
     analysis_depth: App.detailLevel || "brief"
   };
-
-  fetch("/api/v12/analyze", {
+  if (chunked) payload.max_chars = (App.chunkPlan || {}).max_chars_per_chunk || 20000;
+  return {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  })
-    .then(function (res) {
-      return App._handleHttpResponse(res, "/api/v12/analyze");
-    })
-    .then(function (data) {
-      if (App.analysisCancelled) {
-        App._addProgressLog("分析已取消", "error");
-        App.isAnalyzing = false;
-        return;
-      }
+    body: JSON.stringify(payload),
+    signal: App.request ? App.request.signal : undefined
+  };
+};
 
-      if (data && data.status === "ok") {
-        App._setProgress(100, "分析完成");
-        App._addProgressLog("AI 讲解分析完成", "success");
-        if (data.partial) {
-          App._addProgressLog("注意：本次为部分结果，部分模块可能不完整", "warning");
-        }
-        if (data.warnings && data.warnings.length > 0) {
-          for (var i = 0; i < data.warnings.length; i++) {
-            App._addProgressLog("后端警告: " + data.warnings[i], "warning");
-          }
-        }
-        if (data.invalid_evidence_count > 0) {
-          App._addProgressLog("无效证据引用数: " + data.invalid_evidence_count, "warning");
-        }
-        App.isAnalyzing = false;
-        App._showExplanationResult(data);
-      } else {
-        var errMsg = (data && data.message) ? data.message : "AI 分析失败";
-        var errType = (data && data.error_type) ? data.error_type : "unknown";
-        App._setProgress(0, "分析失败");
-        App._addProgressLog("分析失败: " + errMsg + " (类型: " + errType + ")", "error");
-        if (data && data.retryable) {
-          App._addProgressLog("该错误可重试，请检查后再次点击开始", "info");
-        }
-        App.isAnalyzing = false;
-      }
-    })
-    .catch(function (err) {
-      var msg = App._formatNetworkError(err);
-      App._setProgress(0, "请求失败");
-      App._addProgressLog("请求失败: " + msg, "error");
-      App.isAnalyzing = false;
-    });
+App._runSingleAnalysis = function () {
+  var path = "/api/v12/analyze";
+  return App._finishAnalysis(fetch(path, App._requestOptions(false)), path);
 };
 
 App._runChunkedAnalysis = function () {
-  var plan = App.chunkPlan || {};
-  var maxChars = plan.max_chars_per_chunk || 20000;
+  var path = "/api/v12/analyze-chunked";
+  return App._finishAnalysis(fetch(path, App._requestOptions(true)), path);
+};
 
-  var payload = {
-    provider: AIPanel.currentProvider,
-    model: AIPanel.currentModel,
-    parsed_document: App.preprocessResult,
-    analysis_depth: App.detailLevel || "brief",
-    max_chars: maxChars
-  };
+App._toggleProgressActions = function (busy) {
+  var again = document.getElementById("reviewAgainBtn");
+  if (again) again.hidden = busy;
+  if (App._els.cancelAnalyzeBtn) App._els.cancelAnalyzeBtn.hidden = !busy;
+};
 
-  fetch("/api/v12/analyze-chunked", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload)
-  })
-    .then(function (res) {
-      return App._handleHttpResponse(res, "/api/v12/analyze-chunked");
-    })
-    .then(function (data) {
-      if (App.analysisCancelled) {
-        App._addProgressLog("分析已取消", "error");
-        App.isAnalyzing = false;
-        return;
-      }
-
-      if (data && data.status === "ok") {
-        App._setProgress(100, "分析完成");
-        App._addProgressLog("分块分析完成", "success");
-        App._addProgressLog("总分块数: " + (data.total_chunks || 0) + "，总请求数: " + (data.total_requests || 0), "info");
-        if (data.partial) {
-          App._addProgressLog("注意：本次为部分结果，部分分块可能未完成", "warning");
-        }
-        if (data.skipped_chunks && data.skipped_chunks.length > 0) {
-          App._addProgressLog("跳过的分块: " + data.skipped_chunks.join(", "), "warning");
-        }
-        if (data.warnings && data.warnings.length > 0) {
-          for (var i = 0; i < data.warnings.length; i++) {
-            App._addProgressLog("后端警告: " + data.warnings[i], "warning");
-          }
-        }
-        if (data.invalid_evidence_count > 0) {
-          App._addProgressLog("无效证据引用数: " + data.invalid_evidence_count, "warning");
-        }
-        App.isAnalyzing = false;
-        App._showExplanationResult(data);
-      } else {
-        var errMsg = (data && data.message) ? data.message : "分块分析失败";
-        var errType = (data && data.error_type) ? data.error_type : "unknown";
-        App._setProgress(0, "分析失败");
-        App._addProgressLog("分块分析失败: " + errMsg + " (类型: " + errType + ")", "error");
-        if (data && data.retryable) {
-          App._addProgressLog("该错误可重试，请检查后再次点击开始", "info");
-        }
-        if (data && data.skipped_chunks && data.skipped_chunks.length > 0) {
-          App._addProgressLog("跳过的分块: " + data.skipped_chunks.join(", "), "warning");
-        }
-        App.isAnalyzing = false;
-      }
-    })
-    .catch(function (err) {
-      var msg = App._formatNetworkError(err);
-      App._setProgress(0, "请求失败");
-      App._addProgressLog("请求失败: " + msg, "error");
-      App.isAnalyzing = false;
-    });
+App._finishAnalysis = async function (response, path) {
+  try {
+    var data = await App._handleHttpResponse(await response, path);
+    if (App.analysisCancelled) return;
+    if (data && data.total_requests != null) {
+      App._addProgressLog("实际尝试 " + data.total_requests + " 次模型调用", "info");
+    }
+    if (!data || data.status !== "ok") {
+      App._setProgress(0, "分析未完成");
+      App._addProgressLog((data && data.message) || "请检查本机服务和模型设置。", "error");
+      return;
+    }
+    App._setProgress(100, "分析完成");
+    App._showExplanationResult(data);
+  } catch (err) {
+    if (!App.analysisCancelled) {
+      App._setProgress(0, "分析未完成");
+      App._addProgressLog("请求失败，" + App._formatNetworkError(err), "error");
+    }
+  } finally {
+    App.request = null;
+    App.isAnalyzing = false;
+    App._toggleProgressActions(false);
+  }
 };
 
 App._cancelAnalysis = function () {
+  if (!App.isAnalyzing || App.analysisCancelled) return;
   App.analysisCancelled = true;
-  App._addProgressLog("收到取消请求（注意：当前后端为单次 HTTP 请求，无法真正中断已发出的调用）", "warning");
+  if (App.request) App.request.abort();
+  App._setProgress(0, "已停止等待");
+  App._addProgressLog("停止后续调用。已经发出的请求仍可能由服务商处理并计费。", "warning");
 };
 
 App._resetProgress = function () {
@@ -936,6 +958,10 @@ App._showExplanationResult = function (response) {
   if (typeof ExplanationRenderer !== "undefined" && response) {
     // 统一入口：renderResponse 内部只标准化一次，禁止重复 normalize
     // 返回标准化结果（null 表示 payload 未找到）
+    if (!App.isSample && App.parseResult && App.parseResult.truncated) {
+      response.partial = true;
+      response.warnings = ["本次只分析了已提取的部分文档。"].concat(response.warnings || []);
+    }
     var normalized = ExplanationRenderer.renderResponse(response);
 
     // 检查是否找到有效 analysis payload
@@ -950,6 +976,24 @@ App._showExplanationResult = function (response) {
     }
 
     App.explanationResult = normalized;
+    var input = DocumentImporter.getPreprocessInput();
+    if (input && input.filename) normalized._title = input.filename.replace(/\.[^.]+$/, "");
+    var info = document.getElementById("resultInfo");
+    if (info) {
+      info.textContent = App.isSample
+        ? "合成信号示例 · 查看「证据地图」，点击 P4-S1 核对峰值变化的原句。"
+        : (response.model || AIPanel.currentModel) + " · 预计 " + ((App.chunkPlan || {}).total_requests || 1) +
+          " 次 · 实际尝试 " + (response.total_requests || 1) + " 次 · " +
+          (((response.usage || {}).total_tokens || 0) ? response.usage.total_tokens + " tokens" : "用量未报告");
+      if (response.partial || response.invalid_evidence_count || (response.warnings || []).length) {
+        var details = document.createElement("details");
+        details.appendChild(createElement("summary", "部分结果需要核对 · 展开提示"));
+        (response.warnings || []).forEach(function (msg) {
+          details.appendChild(createElement("p", msg));
+        });
+        info.appendChild(details);
+      }
+    }
   }
   App._goToStep(9);
 };
@@ -997,11 +1041,17 @@ App._renderPayloadNotFoundError = function (response) {
   container.appendChild(errDiv);
 };
 
+App._exportData = function (includeFull) {
+  var data = Object.assign({}, App.explanationResult);
+  if (includeFull) data.full_text = DocumentImporter.getFullText();
+  return data;
+};
+
 App._exportMarkdown = function () {
   if (!App.explanationResult) return;
   if (typeof Exporter !== "undefined" && Exporter.downloadV12Markdown) {
     var includeFull = App._els.includeFullText && App._els.includeFullText.checked;
-    Exporter.downloadV12Markdown(App.explanationResult, includeFull);
+    Exporter.downloadV12Markdown(App._exportData(includeFull), includeFull);
   }
 };
 
@@ -1009,11 +1059,23 @@ App._exportJson = function () {
   if (!App.explanationResult) return;
   if (typeof Exporter !== "undefined" && Exporter.downloadV12Json) {
     var includeFull = App._els.includeFullText && App._els.includeFullText.checked;
-    Exporter.downloadV12Json(App.explanationResult, includeFull);
+    Exporter.downloadV12Json(App._exportData(includeFull), includeFull);
   }
 };
 
 App._clearDocument = function () {
+  App.isSample = false;
+  if (AIPanel._els.apiKeyInput) AIPanel._els.apiKeyInput.value = "";
+  if (App._els.includeFullText) App._els.includeFullText.checked = false;
+  if (typeof ExplanationRenderer !== "undefined") {
+    ExplanationRenderer.currentResult = null;
+    ExplanationRenderer._activeTab = "summaries";
+    ExplanationRenderer._closeModal();
+  }
+  ["resultTabs", "resultContent", "resultInfo", "modalContainer", "clearKeyFeedback", "sampleStatus",
+    "sendScope", "progressLog", "planError", "chunkList", "chunkSummary"].forEach(function (id) {
+    safeSetText(document.getElementById(id), "");
+  });
   if (typeof DocumentImporter !== "undefined" && DocumentImporter.clear) {
     DocumentImporter.clear();
   }
@@ -1160,6 +1222,8 @@ App._formatNetworkError = function (err) {
   return String(err || "未知错误");
 };
 
-document.addEventListener("DOMContentLoaded", function () {
+if (!document.readyState || document.readyState === "loading") {
+  document.addEventListener("DOMContentLoaded", App.init, { once: true });
+} else {
   App.init();
-});
+}

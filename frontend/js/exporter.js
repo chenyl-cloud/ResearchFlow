@@ -21,8 +21,11 @@ var Exporter = Exporter || {};
  * @returns {string}
  */
 function _escapeMd(text) {
-  if (!text) return "";
-  return text
+  if (text == null || text === "") return "";
+  return String(text)
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/\r?\n/g, " ")
     .replace(/\\/g, "\\\\")
     .replace(/\*/g, "\\*")
     .replace(/_/g, "\\_")
@@ -52,6 +55,8 @@ function _v12FactTypeLabel(factType, requiresReview) {
     case "direct_extract": return "原文直接证据";
     case "model_explanation": return "模型解释";
     case "model_inference": return "模型推断";
+    case "general_suggestion": return "通用建议";
+    case "needs_verification": return "需人工核验";
     default: return "模型解释";
   }
 }
@@ -602,7 +607,7 @@ function _v12MdEvidenceIds(evidenceIds) {
   for (var i = 0; i < evidenceIds.length; i++) {
     var eid = evidenceIds[i];
     if (eid == null || eid === "") continue;
-    parts.push("`" + _escapeMd(String(eid)) + "`");
+    if (/^P[0-9]+-S[0-9]+$/.test(eid)) parts.push("`" + eid + "`");
   }
   return parts.length > 0 ? parts.join("、") : "";
 }
@@ -614,15 +619,8 @@ function _v12MdFactMeta(item) {
   var factType = item.evidence_type || "model_explanation";
   var requiresReview = !!item.requires_review;
   var label = _v12FactTypeLabel(factType, requiresReview);
-  var lines = [];
-  lines.push("- **事实类型：** " + _escapeMd(label));
-  if (requiresReview) {
-    lines.push("- **⚠️ 需人工核验：** 是");
-  }
-  if (item.evidence_id) {
-    lines.push("- **证据引用：** `" + _escapeMd(String(item.evidence_id)) + "`");
-  }
-  return lines.join("\n");
+  var ids = _v12MdEvidenceIds([item.evidence_id]);
+  return "**依据**　" + _escapeMd(label) + (ids ? " · " + ids : "");
 }
 
 /**
@@ -643,14 +641,18 @@ Exporter.generateV12MarkdownReport = function (result, includeFullText) {
   // 从 ParsedDocument 的 filename 中提取标题（result 中不直接保留标题）
   var title = mdModule.title || (result._title) || "未命名文档";
 
-  md.push("# ResearchFlow AI 讲解报告：" + _escapeMd(title));
+  md.push((mdModule.sample ? "# 研流示例 · " : "# ResearchFlow AI 讲解报告 · ") + _escapeMd(title));
   md.push("");
 
   // ---- 报告头部 ----
-  md.push("> **分析模式：** AI 讲解（v1.2）");
-  md.push("> **Provider：** " + _escapeMd(meta.provider || "未知"));
-  md.push("> **模型：** " + _escapeMd(meta.model || "未知"));
-  md.push("> **详细程度：** " + (meta.analysis_depth === "detailed" ? "详细讲解" : "简要讲解"));
+  if (mdModule.sample) {
+    md.push("> **本地示例** · 合成信号与预设讲解，未调用模型。");
+  } else {
+    md.push("> **分析模式**　AI 讲解");
+  }
+  md.push("> **服务**　" + _escapeMd(meta.provider || "未知"));
+  md.push("> **模型**　" + _escapeMd(meta.model || "未知"));
+  md.push("> **详细程度**　" + (meta.analysis_depth === "detailed" ? "详细讲解" : "简要讲解"));
   if (meta.generated_at) {
     md.push("> **生成时间：** " + _escapeMd(meta.generated_at));
   }
@@ -739,18 +741,23 @@ Exporter.generateV12MarkdownReport = function (result, includeFullText) {
   if (includeFullText && result.full_text) {
     md.push("## 附录：完整原文");
     md.push("");
-    md.push("```");
+    var fence = "```";
+    while (result.full_text.includes(fence)) fence += "`";
+    md.push(fence + "text");
     md.push(result.full_text);
-    md.push("```");
+    md.push(fence);
     md.push("");
   }
 
   md.push("---");
   md.push("");
-  md.push("*本报告由 ResearchFlow AI 讲解自动生成，仅供参考，需结合论文原文和研究人员判断进行核验。*");
-  md.push("*费用说明：请以服务商账单为准。*");
+  if (mdModule.sample) {
+    md.push("*本地教学示例。用六个读数即可复核两种采样结果。*");
+  } else {
+    md.push("*讲解由模型生成，请结合原文核对。费用以服务商账单为准。*");
+  }
 
-  return md.join("\n");
+  return md.join("\n") + "\n";
 };
 
 /**
@@ -866,7 +873,7 @@ Exporter._renderV12ModuleMarkdown = function (md, key, block) {
           if (term.similar_concepts && term.similar_concepts.length > 0) {
             md.push("- **相似概念：** " + term.similar_concepts.map(function (p) { return _escapeMd(String(p)); }).join("、"));
           }
-          md.push("   - " + _v12MdFactMeta(term));
+          md.push("- " + _v12MdFactMeta(term));
           md.push("");
         }
       } else {
@@ -878,11 +885,11 @@ Exporter._renderV12ModuleMarkdown = function (md, key, block) {
       md.push("### 参数");
       md.push("");
       if (block.parameters && block.parameters.length > 0) {
-        md.push("| 参数名 | 值 | 备注 | 事实类型 | 需核验 |");
-        md.push("|--------|-----|------|----------|--------|");
+        md.push("| 参数名 | 值 | 备注 | 事实类型 | 需核验 | 证据 |");
+        md.push("|--------|-----|------|----------|--------|------|");
         for (var p1 = 0; p1 < block.parameters.length; p1++) {
           var prm = block.parameters[p1];
-          md.push("| " + _escapeMd(prm.name || "—") + " | " + _escapeMd(prm.value || "—") + " | " + _escapeMd(prm.note || "—") + " | " + _v12FactTypeLabel(prm.evidence_type, prm.requires_review) + " | " + (prm.requires_review ? "是" : "否") + " |");
+          md.push("| " + _escapeMd(prm.name || "—") + " | " + _escapeMd(prm.value ?? "—") + " | " + _escapeMd(prm.note || "—") + " | " + _v12FactTypeLabel(prm.evidence_type, prm.requires_review) + " | " + (prm.requires_review ? "是" : "否") + " | " + (_v12MdEvidenceIds([prm.evidence_id]) || "—") + " |");
         }
         md.push("");
       } else {
@@ -946,11 +953,11 @@ Exporter._renderV12ModuleMarkdown = function (md, key, block) {
       md.push("### 主要结果");
       md.push("");
       if (block.main_results && block.main_results.length > 0) {
-        md.push("| 指标 | 值 | 对比 | 事实类型 | 需核验 |");
-        md.push("|------|-----|------|----------|--------|");
+        md.push("| 指标 | 值 | 对比 | 事实类型 | 需核验 | 证据 |");
+        md.push("|------|-----|------|----------|--------|------|");
         for (var r1 = 0; r1 < block.main_results.length; r1++) {
           var rs = block.main_results[r1];
-          md.push("| " + _escapeMd(rs.metric || "—") + " | " + _escapeMd(rs.value || "—") + " | " + _escapeMd(rs.comparison || "—") + " | " + _v12FactTypeLabel(rs.evidence_type, rs.requires_review) + " | " + (rs.requires_review ? "是" : "否") + " |");
+          md.push("| " + _escapeMd(rs.metric || "—") + " | " + _escapeMd(rs.value ?? "—") + " | " + _escapeMd(rs.comparison || "—") + " | " + _v12FactTypeLabel(rs.evidence_type, rs.requires_review) + " | " + (rs.requires_review ? "是" : "否") + " | " + (_v12MdEvidenceIds([rs.evidence_id]) || "—") + " |");
         }
         md.push("");
       } else {
@@ -1070,10 +1077,13 @@ Exporter._renderV12ModuleMarkdown = function (md, key, block) {
           md.push("### 结论 " + (kc + 1));
           md.push(_escapeMd(con.conclusion || "—"));
           md.push("");
-          if (con.evidence_ids && con.evidence_ids.length > 0) {
+          if (con.requires_review || !Array.isArray(con.evidence_ids) || !con.evidence_ids.length) {
+            md.push("**需核验原文，证据缺失或不完整。**");
+          }
+          if (Array.isArray(con.evidence_ids) && con.evidence_ids.length > 0) {
             md.push("**证据引用：** " + _v12MdEvidenceIds(con.evidence_ids));
           }
-          if (con.page_nums && con.page_nums.length > 0) {
+          if (Array.isArray(con.page_nums) && con.page_nums.length > 0) {
             md.push("**页码：** " + con.page_nums.map(function (p) { return _escapeMd(String(p)); }).join("、"));
           }
           md.push("");
@@ -1157,7 +1167,7 @@ Exporter.downloadV12Json = function (result, includeFullText) {
   var exportData = Exporter._sanitizeForExport(result, includeFullText);
 
   exportData.export_time = new Date().toISOString();
-  exportData.export_version = "v1.2";
+  exportData.export_version = "v" + ResearchFlowVersion.VERSION;
   exportData.schema_keys = [
     "summaries", "research_context", "input_output", "method_explanation",
     "term_classroom", "experimental_setup", "experiments", "contributions",
@@ -1220,7 +1230,9 @@ Exporter._sanitizeForExport = function (obj, includeFullText) {
   for (var k = 0; k < keys.length; k++) {
     var key = keys[k];
     // 排除敏感字段
-    if (Exporter._V12_SENSITIVE_KEYS.indexOf(key) >= 0) continue;
+    if (Exporter._V12_SENSITIVE_KEYS.indexOf(key) >= 0 ||
+        ["__proto__", "constructor", "prototype", "apikey", "api_key", "raw_content",
+          "system_prompt", "user_prompt"].indexOf(key.toLowerCase()) >= 0) continue;
     // 排除完整论文正文（除非用户明确选择包含）
     if (!includeFullText && (key === "full_text" || key === "raw_paper_text" || key === "full_paper_text")) {
       continue;

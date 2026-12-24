@@ -10,7 +10,7 @@ ResearchFlow Local AI Backend 配置常量。
 from typing import Final
 
 APP_NAME: Final[str] = "ResearchFlow Local AI Backend"
-APP_VERSION: Final[str] = "0.1.0"
+APP_VERSION: Final[str] = "1.2.1"
 HOST: Final[str] = "127.0.0.1"
 PORT: Final[int] = 8000
 API_PREFIX: Final[str] = "/api"

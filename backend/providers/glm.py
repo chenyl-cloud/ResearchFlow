@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, AsyncIterator, Dict
 
 from backend.providers.base import BaseProvider, ProviderError
@@ -48,6 +49,7 @@ class GLMProvider(BaseProvider):
             api_key=self._api_key or "missing",
             base_url=self._base_url,
             timeout=self._timeout,
+            max_retries=0,
         )
 
     def set_max_output_tokens(self, tokens: int) -> None:
@@ -69,18 +71,18 @@ class GLMProvider(BaseProvider):
         tool_choice、max_output_tokens、JSON Schema、完整论文 Prompt。
         """
         try:
-            client = self._build_async_client()
-            response = await self._run_with_timeout(
-                client.chat.completions.create(
-                    model="glm-4.7-flash",
-                    messages=[{"role": "user", "content": "Reply with OK only."}],
-                    max_tokens=16,
-                    temperature=0.1,
-                    stream=False,
-                ),
-                timeout=min(self._timeout, 30.0),
-                on_timeout_msg="GLM 连接测试超时，请检查网络或稍后重试。",
-            )
+            async with self._client_session() as client:
+                response = await self._run_with_timeout(
+                    client.chat.completions.create(
+                        model="glm-4.7-flash",
+                        messages=[{"role": "user", "content": "Reply with OK only."}],
+                        max_tokens=16,
+                        temperature=0.1,
+                        stream=False,
+                    ),
+                    timeout=min(self._timeout, 30.0),
+                    on_timeout_msg="GLM 连接测试超时，请检查网络或稍后重试。",
+                )
             return {
                 "success": True,
                 "message": "GLM 连接成功。",
@@ -95,18 +97,17 @@ class GLMProvider(BaseProvider):
     async def analyze(self, system_prompt: str, user_prompt: str) -> Dict[str, Any]:
         """非流式分析，要求 JSON 输出。"""
         try:
-            client = self._build_async_client()
-            kwargs: Dict[str, Any] = {
-                "model": self._model,
-                "messages": [
-                    {"role": "system", "content": system_prompt},
-                    {"role": "user", "content": user_prompt},
-                ],
-                "max_tokens": self._max_output_tokens,
-                "temperature": self._temperature,
-            }
-            # GLM 部分模型支持 response_format JSON 模式
-            try:
+            async with self._client_session() as client:
+                kwargs: Dict[str, Any] = {
+                    "model": self._model,
+                    "messages": [
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    "max_tokens": self._max_output_tokens,
+                    "temperature": self._temperature,
+                }
+                # Never resend the paper after an unsupported parameter or SDK error.
                 response = await self._run_with_timeout(
                     client.chat.completions.create(
                         response_format={"type": "json_object"},
@@ -115,17 +116,6 @@ class GLMProvider(BaseProvider):
                     timeout=self._timeout,
                     on_timeout_msg="GLM 请求超时，请稍后重试或缩短输入内容。",
                 )
-            except Exception as fmt_exc:
-                # 若 response_format 不被支持，则降级为普通模式
-                err = self.normalize_error(fmt_exc)
-                if err.error_type in ("invalid_response", "unknown"):
-                    response = await self._run_with_timeout(
-                        client.chat.completions.create(**kwargs),
-                        timeout=self._timeout,
-                        on_timeout_msg="GLM 请求超时，请稍后重试或缩短输入内容。",
-                    )
-                else:
-                    raise
             content = ""
             if response and response.choices:
                 content = response.choices[0].message.content or ""
@@ -202,7 +192,6 @@ class GLMProvider(BaseProvider):
         if not result["message"]:
             msg = str(error)
             # 简单解析 "Error code: 400 - {'error': {'code': '...', 'message': '...'}}"
-            import re
             m = re.search(r"['\"]message['\"]\s*:\s*['\"]([^'\"]+)['\"]", msg)
             if m:
                 result["message"] = m.group(1)
@@ -235,7 +224,6 @@ class GLMProvider(BaseProvider):
 
         upstream = self._extract_glm_upstream_error(error)
         status_code = upstream["status_code"]
-        upstream_code = upstream["code"]
         upstream_msg = self._redact_key(upstream["message"])
         request_id = upstream["request_id"]
 
@@ -258,13 +246,16 @@ class GLMProvider(BaseProvider):
             elif "connection" in msg_lower or "network" in msg_lower:
                 return ProviderError("network_error", "网络连接错误，请检查网络后重试。", retryable=True)
 
-        # 构建用户可见的详细消息（安全，不含 Key 或正文）
-        detail_parts: List[str] = []
-        if upstream_msg and upstream_msg != msg:
-            detail_parts.append(upstream_msg)
-        elif upstream_code and upstream_code != str(status_code):
-            detail_parts.append(f"错误码: {upstream_code}")
-        if request_id:
+        # A provider may quote the full request in its error. Keep only
+        # recognized categories and an opaque request ID, never free text.
+        detail_parts = []
+        for label in ("model not found", "invalid parameter", "Rate limit exceeded",
+                      "Too many requests", "invalid model", "unsupported parameter"):
+            if upstream_msg.casefold().startswith(label.casefold()):
+                detail_parts.append(label)
+                break
+        if (isinstance(request_id, str) and re.fullmatch(r"req[-_][A-Za-z0-9_-]{1,64}", request_id)
+                and not (self._api_key and self._api_key in request_id)):
             detail_parts.append(f"请求 ID: {request_id}")
         detail = " ".join(detail_parts)
 
@@ -330,4 +321,4 @@ class GLMProvider(BaseProvider):
         if "json" in msg_lower or "parse" in msg_lower:
             return ProviderError("schema_validation_failed", "GLM 响应格式错误，无法解析为 JSON。", retryable=False)
 
-        return ProviderError("unknown", msg or "未知错误。", retryable=False)
+        return ProviderError("unknown", "模型请求失败，请检查服务和参数。", retryable=False)

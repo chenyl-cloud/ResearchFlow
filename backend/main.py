@@ -1,13 +1,15 @@
 # -*- coding: utf-8 -*-
 """
-ResearchFlow Local AI Backend FastAPI 应用入口（v1.1）。
+ResearchFlow 本机 FastAPI 应用入口，包含 v1.2 讲解流程和 v1.1 兼容接口。
 
 功能：
 - 健康检查 /api/health
 - API Key 管理 /api/keys/{provider} (POST/DELETE) + /api/keys/{provider}/status (GET)
 - Provider 信息 /api/providers/models
 - 连接测试 /api/providers/test
-- AI 分析 /api/ai/analyze
+- 文档解析 /api/parse/* 和预处理 /api/v12/preprocess
+- 讲解 /api/v12/analyze、/api/v12/chunk-plan、/api/v12/analyze-chunked
+- 兼容接口 /api/ai/analyze
 - 静态前端托管（根路径 / 提供 frontend/index.html）
 
 安全约束：
@@ -28,6 +30,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
@@ -87,17 +90,20 @@ app = FastAPI(
 )
 
 
+@app.exception_handler(RequestValidationError)
+async def invalid_request(_request: Request, _exc: RequestValidationError):
+    # FastAPI's validation details can echo invalid input, including keys.
+    return JSONResponse({"status": "error", "message": "请求参数不符合接口要求。"}, status_code=422)
+
+
 @app.middleware("http")
 async def add_no_cache_headers(request: Request, call_next):
     """为前端业务资源添加 Cache-Control: no-store 头，防止浏览器缓存旧版本脚本。"""
     response = await call_next(request)
-    path = request.url.path
-    # 业务脚本、样式、HTML 不缓存
-    if (path.endswith(".js") or path.endswith(".css") or 
-        path.endswith(".html") or path == "/" or path == "/index.html"):
-        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
-        response.headers["Pragma"] = "no-cache"
-        response.headers["Expires"] = "Thu, 01 Jan 1970 00:00:00 GMT"
+    # Paper data and key status must not be reused from a browser cache.
+    response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+    response.headers["Pragma"] = "no-cache"
+    response.headers["Expires"] = "Thu, 01 Jan 1970 00:00:00 GMT"
     return response
 
 
@@ -329,14 +335,12 @@ async def ai_analyze(payload: AIAnalyzeRequest) -> dict:
 
     # 格式化 AI 结果为可展示文本（JSON 字符串）
     ai_analysis = analysis.get("ai_analysis", {})
-    raw_content = analysis.get("raw_content", "")
-    display_text = _format_ai_result(ai_analysis, raw_content)
+    display_text = _format_ai_result(ai_analysis)
 
     return {
         "status": "ok",
         "result": display_text,
         "ai_analysis": ai_analysis,
-        "raw_content": raw_content,
         "usage": analysis.get("usage", {}),
         "model": analysis.get("model", model),
         "provider": analysis.get("provider", pid),
@@ -614,8 +618,41 @@ async def v12_preprocess(payload: V12PreprocessRequest) -> JSONResponse:
     return JSONResponse({"status": "ok", "parsed_document": result})
 
 
+async def _while_connected(request: Request, operation):
+    """Cancel the local pipeline when this specific browser request goes away.
+
+    FastAPI has already consumed the JSON body. A disconnect must interrupt the
+    current await and prevent subsequent chunks, even when the tab is closed.
+    """
+    async def disconnected():
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    work = asyncio.create_task(operation)
+    watch = asyncio.create_task(disconnected())
+    try:
+        done, _ = await asyncio.wait({work, watch}, return_when=asyncio.FIRST_COMPLETED)
+        if work in done:
+            return work.result()
+        return None
+    finally:
+        for task in (watch, work):
+            if not task.done():
+                task.cancel()
+        await asyncio.gather(watch, work, return_exceptions=True)
+
+
+def _chunk_status(analysis):
+    # Keep model text, source passages and provider errors out of status records.
+    fields = ("chunk_index", "success", "char_count", "error_type")
+    return [
+        {k: row[k] for k in fields if k in row}
+        for row in analysis.get("chunk_results", [])
+    ]
+
+
 @app.post(f"{API_PREFIX}/v12/analyze")
-async def v12_analyze(payload: V12AnalyzeRequest) -> JSONResponse:
+async def v12_analyze(payload: V12AnalyzeRequest, request: Request) -> JSONResponse:
     """v1.2 论文讲解分析：调用 DeepSeek/GLM 生成 13 块讲解。
 
     - 输入：provider、model、parsed_document、analysis_depth
@@ -650,12 +687,17 @@ async def v12_analyze(payload: V12AnalyzeRequest) -> JSONResponse:
         depth = "detailed"
 
     try:
-        analysis = await analyze_v12_with_provider(
-            provider_id=pid,
-            model=model,
-            parsed_document=payload.parsed_document,
-            analysis_depth=depth,
+        analysis = await _while_connected(
+            request,
+            analyze_v12_with_provider(
+                provider_id=pid,
+                model=model,
+                parsed_document=payload.parsed_document,
+                analysis_depth=depth,
+            ),
         )
+        if analysis is None:
+            return JSONResponse({"status": "cancelled"}, status_code=499)
     except Exception as exc:
         logger.warning("/api/v12/analyze failed (redacted)")
         return JSONResponse(
@@ -675,6 +717,7 @@ async def v12_analyze(payload: V12AnalyzeRequest) -> JSONResponse:
                 "model": model,
                 "provider": pid,
                 "analysis_depth": depth,
+                "total_requests": analysis.get("total_requests", 0),
             },
             status_code=200,  # 业务失败用 200 + status=error，避免前端 fetch 抛错
         )
@@ -690,6 +733,7 @@ async def v12_analyze(payload: V12AnalyzeRequest) -> JSONResponse:
         "partial": analysis.get("partial", False),
         "invalid_evidence_count": analysis.get("invalid_evidence_count", 0),
         "warnings": analysis.get("warnings", []),
+        "total_requests": 1,
         "diagnostics": analysis.get("diagnostics"),
     })
 
@@ -727,7 +771,7 @@ async def v12_chunk_plan(payload: V12ChunkPlanRequest) -> JSONResponse:
         )
 
     try:
-        max_c = payload.max_chars or 20000
+        max_c = min(payload.max_chars or 20000, 20000)
         if max_c < 1000:
             max_c = 20000
         chunks = split_into_chunks(payload.parsed_document, max_chars=max_c)
@@ -765,7 +809,7 @@ async def v12_chunk_plan(payload: V12ChunkPlanRequest) -> JSONResponse:
 
 
 @app.post(f"{API_PREFIX}/v12/analyze-chunked")
-async def v12_analyze_chunked(payload: V12ChunkedAnalyzeRequest) -> JSONResponse:
+async def v12_analyze_chunked(payload: V12ChunkedAnalyzeRequest, request: Request) -> JSONResponse:
     """v1.2 长论文分块分析：逐块调用 + 最终综合。
 
     - 输入：provider、model、parsed_document、analysis_depth、max_chars
@@ -797,18 +841,23 @@ async def v12_analyze_chunked(payload: V12ChunkedAnalyzeRequest) -> JSONResponse
     if depth not in ("brief", "detailed"):
         depth = "detailed"
 
-    max_c = payload.max_chars or 20000
+    max_c = min(payload.max_chars or 20000, 20000)
     if max_c < 1000:
         max_c = 20000
 
     try:
-        analysis = await analyze_chunked_with_provider(
-            provider_id=pid,
-            model=model,
-            parsed_document=payload.parsed_document,
-            analysis_depth=depth,
-            max_chars=max_c,
+        analysis = await _while_connected(
+            request,
+            analyze_chunked_with_provider(
+                provider_id=pid,
+                model=model,
+                parsed_document=payload.parsed_document,
+                analysis_depth=depth,
+                max_chars=max_c,
+            ),
         )
+        if analysis is None:
+            return JSONResponse({"status": "cancelled"}, status_code=499)
     except Exception as exc:
         logger.warning("/api/v12/analyze-chunked failed (redacted)")
         return JSONResponse(
@@ -822,6 +871,7 @@ async def v12_analyze_chunked(payload: V12ChunkedAnalyzeRequest) -> JSONResponse
             {
                 "status": "error",
                 "message": err.get("message", "分块分析失败"),
+                "usage": analysis.get("usage", {}),
                 "error_type": err.get("error_type", "unknown"),
                 "retryable": err.get("retryable", False),
                 "status_code": err.get("status_code", 0),
@@ -831,7 +881,7 @@ async def v12_analyze_chunked(payload: V12ChunkedAnalyzeRequest) -> JSONResponse
                 "total_chunks": analysis.get("total_chunks", 0),
                 "total_requests": analysis.get("total_requests", 0),
                 "skipped_chunks": analysis.get("skipped_chunks", []),
-                "chunk_results": analysis.get("chunk_results", []),
+                "chunk_results": _chunk_status(analysis),
                 "warnings": analysis.get("warnings", []),
             },
             status_code=200,  # 业务失败用 200 + status=error
@@ -840,7 +890,7 @@ async def v12_analyze_chunked(payload: V12ChunkedAnalyzeRequest) -> JSONResponse
     return JSONResponse({
         "status": "ok",
         "ai_analysis": analysis.get("ai_analysis"),
-        "chunk_results": analysis.get("chunk_results", []),
+        "chunk_results": _chunk_status(analysis),
         "chunk_summaries": analysis.get("chunk_summaries", []),
         "skipped_chunks": analysis.get("skipped_chunks", []),
         "total_chunks": analysis.get("total_chunks", 0),
@@ -897,14 +947,14 @@ def _extract_evidence(rule_result: Dict[str, Any]) -> List[Dict[str, Any]]:
     return result
 
 
-def _format_ai_result(ai_analysis: Dict[str, Any], raw_content: str) -> str:
+def _format_ai_result(ai_analysis: Dict[str, Any]) -> str:
     """把 AI 分析结果格式化为可展示文本。"""
     if ai_analysis:
         try:
             return json.dumps(ai_analysis, ensure_ascii=False, indent=2)
         except (TypeError, ValueError):
             pass
-    return raw_content or "（AI 返回空结果）"
+    return "（模型没有返回可显示的结构化结果）"
 
 
 # ============================================================

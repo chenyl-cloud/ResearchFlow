@@ -339,7 +339,7 @@ def downgrade_invalid_evidence(
     ai_result: Dict[str, Any],
     invalid_ids: List[str],
 ) -> List[str]:
-    """将引用了无效 evidence_id 的项降级为 model_inference + requires_review=true。
+    """将引用了无效 evidence_id 的项降级为 needs_verification + requires_review=true。
 
     修改 ai_result in-place，返回被降级的字段描述列表。
     """
@@ -356,13 +356,15 @@ def downgrade_invalid_evidence(
             for key in ("evidence_id", "evidence_ids", "supporting_evidence_ids"):
                 if key not in obj:
                     continue
-                v = obj[key]
+                value = obj[key]
+                values = value if isinstance(value, list) else [value]
+                ids = [x.strip() for x in values if isinstance(x, str) and x.strip()]
+                refs_in_this.extend(x for x in ids if x in invalid_set)
+                kept = [x for x in ids if x not in invalid_set]
                 if key == "evidence_id":
-                    if isinstance(v, str) and v in invalid_set:
-                        refs_in_this.append(v)
+                    obj[key] = kept[0] if len(kept) == 1 else ""
                 else:
-                    if isinstance(v, list):
-                        refs_in_this.extend(str(x) for x in v if str(x) in invalid_set)
+                    obj[key] = kept
 
             if refs_in_this:
                 # 降级当前对象
@@ -379,20 +381,6 @@ def downgrade_invalid_evidence(
                         f"原引用证据 {', '.join(refs_in_this)} 不存在于原文，"
                         f"已降级为需人工核验。"
                     )
-                # 清理无效引用：从列表中移除无效 ID
-                if "evidence_ids" in obj and isinstance(obj["evidence_ids"], list):
-                    obj["evidence_ids"] = [
-                        x for x in obj["evidence_ids"]
-                        if str(x) not in invalid_set
-                    ]
-                if "supporting_evidence_ids" in obj and isinstance(obj["supporting_evidence_ids"], list):
-                    obj["supporting_evidence_ids"] = [
-                        x for x in obj["supporting_evidence_ids"]
-                        if str(x) not in invalid_set
-                    ]
-                if "evidence_id" in obj and isinstance(obj["evidence_id"], str):
-                    if obj["evidence_id"] in invalid_set:
-                        obj["evidence_id"] = ""
                 downgraded.append(path or "(root)")
 
             # 递归处理子对象

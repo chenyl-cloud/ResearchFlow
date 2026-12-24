@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import asyncio
 from abc import ABC, abstractmethod
+from contextlib import asynccontextmanager
+from inspect import isawaitable
 from typing import Any, AsyncIterator, Dict, Optional
 
 
@@ -163,6 +165,17 @@ class BaseProvider(ABC):
         # 擦除明显的 Bearer Token
         cleaned = re.sub(r"Bearer\s+[A-Za-z0-9_\-\.]{10,}", "Bearer ***REDACTED***", cleaned)
         return cleaned
+
+    @asynccontextmanager
+    async def _client_session(self):
+        """Close the per-request client on success, timeout and cancellation."""
+        client = self._build_async_client()
+        try:
+            yield client
+        finally:
+            closing = client.close()
+            if isawaitable(closing):
+                await closing
 
     @staticmethod
     async def _run_with_timeout(coro, timeout: float, on_timeout_msg: str) -> Any:

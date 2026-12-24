@@ -19,6 +19,7 @@ ResearchFlow v1.2 Schema 定义。
 from __future__ import annotations
 
 import json
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 # ============================================================
@@ -153,7 +154,7 @@ V12_LIST_ITEM_FIELDS: Dict[str, Tuple[str, ...]] = {
     "limitations.model_inferred": ("claim", "reasoning",
                                     "evidence_type", "requires_review"),
     "reproduction.minimal_roadmap": ("phase", "duration", "tasks"),
-    "evidence_map.key_conclusions": ("conclusion", "evidence_ids", "page_nums"),
+    "evidence_map.key_conclusions": ("conclusion", "evidence_ids", "page_nums", "evidence_type", "requires_review"),
 }
 
 
@@ -208,11 +209,12 @@ def safe_dict_list_v12(value: Any, item_keys: Tuple[str, ...]) -> List[Dict[str,
     - 其他 → 空列表
 
     特殊字段类型修正：
-    - requires_review 必须始终是布尔值（缺失时 false，非布尔值强制转 bool）
-    - evidence_type 缺失时设为 needs_verification（不能填"论文未提供"字符串）
+    - 缺少证据时标注待核验，缺少列表时保留空列表。
     """
     if value is None:
         return []
+    if isinstance(value, dict):
+        value = [value]
     # 字符串 → 单项字典（填入第一个字段，通常是 name/claim/conclusion）
     if isinstance(value, str):
         stripped = value.strip()
@@ -255,34 +257,43 @@ def safe_dict_list_v12(value: Any, item_keys: Tuple[str, ...]) -> List[Dict[str,
     return result
 
 
+def _reference_ids(value: Any) -> List[str]:
+    """Accept a single ID or a list. Never make a placeholder into a link."""
+    items = value if isinstance(value, list) else [value]
+    return list(dict.fromkeys(
+        text.strip() for text in items
+        if isinstance(text, str) and re.fullmatch(r"P[0-9]+-S[0-9]+", text.strip())
+    ))
+
+
 def _fix_special_field_types(item: Dict[str, Any]) -> None:
-    """修正 requires_review 和 evidence_type 的类型。
-
-    requires_review 必须始终是布尔值：
-    - 缺失或字符串占位 → false
-    - model_inference/needs_verification 时 true
-    - direct_extract 且证据有效时 false
-
-    evidence_type 不能填"论文未提供"字符串：
-    - 有有效 evidence_id 的原文提取项 → direct_extract
-    - 无法判断时 → needs_verification
-    """
-    # 修正 requires_review：必须为布尔值
-    rr = item.get("requires_review")
-    if rr is None or rr == MISSING_INFO_TEXT_V12 or not isinstance(rr, bool):
-        item["requires_review"] = False
-    else:
-        item["requires_review"] = bool(rr)
-
-    # 修正 evidence_type：不能是占位字符串
-    et = item.get("evidence_type")
-    if et is None or et == MISSING_INFO_TEXT_V12 or (isinstance(et, str) and not et.strip()):
-        # 有有效 evidence_id → direct_extract；否则 needs_verification
-        eid = item.get("evidence_id")
-        if eid and eid != MISSING_INFO_TEXT_V12 and isinstance(eid, str) and eid.strip():
-            item["evidence_type"] = EVIDENCE_TYPE_DIRECT_EXTRACT
-        else:
-            item["evidence_type"] = EVIDENCE_TYPE_NEEDS_VERIFICATION
+    """Keep typed fields usable when a provider omits them or sends a scalar."""
+    for key in ("prerequisites", "similar_concepts", "tasks"):
+        if key in item:
+            item[key] = [s for s in safe_string_list_v12(item[key]) if s != MISSING_INFO_TEXT_V12]
+    if "evidence_ids" in item:
+        item["evidence_ids"] = _reference_ids(item["evidence_ids"])
+    if "page_nums" in item:
+        # Only local PDF extraction can supply page numbers.
+        item["page_nums"] = []
+    if "evidence_id" in item:
+        refs = _reference_ids(item["evidence_id"])
+        item["evidence_id"] = refs[0] if len(refs) == 1 else ""
+    if not any(k in item for k in ("requires_review", "evidence_type", "evidence_id", "evidence_ids")):
+        return
+    has_reference = bool(item.get("evidence_id") or item.get("evidence_ids"))
+    kind = item.get("evidence_type")
+    if kind in (None, "", MISSING_INFO_TEXT_V12) and has_reference:
+        kind = EVIDENCE_TYPE_DIRECT_EXTRACT
+    if kind not in (
+        EVIDENCE_TYPE_DIRECT_EXTRACT, EVIDENCE_TYPE_GENERAL_SUGGESTION,
+        EVIDENCE_TYPE_MODEL_INFERENCE, EVIDENCE_TYPE_NEEDS_VERIFICATION,
+    ) or (kind == EVIDENCE_TYPE_DIRECT_EXTRACT and not has_reference):
+        kind = EVIDENCE_TYPE_NEEDS_VERIFICATION
+    item["evidence_type"] = kind
+    item["requires_review"] = item.get("requires_review") is True or kind in (
+        EVIDENCE_TYPE_MODEL_INFERENCE, EVIDENCE_TYPE_NEEDS_VERIFICATION,
+    )
 
 
 # ============================================================
@@ -397,7 +408,7 @@ def create_empty_v12_analysis() -> Dict[str, Any]:
             "baselines": [],
             "ablation_studies": [],
             "main_results": [],
-            "supports_conclusion": False,
+            "supports_conclusion": None,
             "support_reasoning": MISSING_INFO_TEXT_V12,
         },
         "contributions": {
@@ -493,6 +504,7 @@ def normalize_v12_result(
     chunked: bool = False,
     total_chunks: int = 0,
     token_usage: Optional[Dict[str, Any]] = None,
+    evidence: Optional[List[Dict[str, Any]]] = None,
 ) -> Tuple[Dict[str, Any], List[str]]:
     """将模型返回的 JSON 标准化为完整 13 模块结构。
 
@@ -539,10 +551,7 @@ def normalize_v12_result(
     result["research_context"]["background"] = safe_string_v12(rc.get("background"))
     result["research_context"]["problem"] = safe_string_v12(rc.get("problem"))
     result["research_context"]["objective"] = safe_string_v12(rc.get("objective"))
-    sev = rc.get("supporting_evidence_ids")
-    result["research_context"]["supporting_evidence_ids"] = (
-        [str(x) for x in sev if x] if isinstance(sev, list) else []
-    )
+    result["research_context"]["supporting_evidence_ids"] = _reference_ids(rc.get("supporting_evidence_ids"))
 
     # --- input_output ---
     io = data.get("input_output", {})
@@ -610,7 +619,7 @@ def normalize_v12_result(
         ex.get("main_results"), V12_LIST_ITEM_FIELDS["experiments.main_results"]
     )
     sc = ex.get("supports_conclusion")
-    result["experiments"]["supports_conclusion"] = bool(sc) if isinstance(sc, bool) else False
+    result["experiments"]["supports_conclusion"] = sc if isinstance(sc, bool) else None
     result["experiments"]["support_reasoning"] = safe_string_v12(ex.get("support_reasoning"))
 
     # --- contributions ---
@@ -673,6 +682,22 @@ def normalize_v12_result(
     result["evidence_map"]["key_conclusions"] = safe_dict_list_v12(
         em.get("key_conclusions"), V12_LIST_ITEM_FIELDS["evidence_map.key_conclusions"]
     )
+
+    # Resolve page numbers from the local document, never from a generated guess.
+    if evidence is not None:
+        pages = {
+            ev["evidence_id"]: ev.get("page_num") for ev in evidence
+            if isinstance(ev, dict) and isinstance(ev.get("evidence_id"), str)
+        }
+        for entry in result["evidence_map"]["key_conclusions"]:
+            ids = [eid for eid in entry["evidence_ids"] if eid in pages]
+            if not ids or ids != entry["evidence_ids"]:
+                entry["requires_review"] = True
+                entry["evidence_type"] = EVIDENCE_TYPE_NEEDS_VERIFICATION
+            entry["evidence_ids"] = ids
+            entry["page_nums"] = sorted({
+                pages[eid] for eid in ids if type(pages[eid]) is int and pages[eid] > 0
+            })
 
     # --- metadata（由后端写入，不信任 AI 返回）---
     usage = token_usage or {}

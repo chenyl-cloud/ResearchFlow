@@ -160,7 +160,6 @@ def parse_pdf_bytes(data: bytes, filename: str = "未命名.pdf") -> Dict[str, A
 
         pages: List[Dict[str, Any]] = []
         total_chars = 0
-        truncated_by_chars = False
 
         for idx, page in enumerate(pages_to_parse):
             try:
@@ -169,6 +168,16 @@ def parse_pdf_bytes(data: bytes, filename: str = "未命名.pdf") -> Dict[str, A
                 text = ""
             # 规范化文本
             text = _normalize_text(text)
+            if len(text) > MAX_TOTAL_CHARS - total_chars:
+                text = text[:MAX_TOTAL_CHARS - total_chars]
+                result["warning"] = (
+                    f"提取字符数达到 {MAX_TOTAL_CHARS} 的上限，"
+                    f"第 {idx + 1} 页起有内容未提取，建议分段导入。"
+                )
+                result["truncated"] = True
+                truncated_here = True
+            else:
+                truncated_here = False
             char_count = len(text)
             pages.append({
                 "page_num": idx + 1,
@@ -176,15 +185,7 @@ def parse_pdf_bytes(data: bytes, filename: str = "未命名.pdf") -> Dict[str, A
                 "char_count": char_count,
             })
             total_chars += char_count
-            # 字符数超限：停止继续提取，明确返回截断状态
-            if total_chars > MAX_TOTAL_CHARS:
-                result["warning"] = (
-                    f"提取字符数已达上限 {MAX_TOTAL_CHARS}，"
-                    f"已提取至第 {idx + 1} 页，后续页未提取。"
-                    f"建议使用更短的文档或分段分析。"
-                )
-                result["truncated"] = True
-                truncated_by_chars = True
+            if truncated_here:
                 break
 
         result["pages"] = pages
@@ -200,7 +201,7 @@ def parse_pdf_bytes(data: bytes, filename: str = "未命名.pdf") -> Dict[str, A
             result["is_scanned"] = total_pages >= SCAN_DETECTION_MIN_PAGES
         else:
             # 扫描 PDF 检测
-            avg_chars = total_chars / max(total_pages, 1)
+            avg_chars = total_chars / max(len(pages), 1)
             if (
                 total_pages >= SCAN_DETECTION_MIN_PAGES
                 and avg_chars < SCAN_DETECTION_AVG_CHARS_THRESHOLD
@@ -224,7 +225,7 @@ def parse_pdf_bytes(data: bytes, filename: str = "未命名.pdf") -> Dict[str, A
                 else:
                     result["extraction_quality"] = "good"
                     # 仅在非截断、非扫描、非乱码时附加通用提取限制提示
-                    if not truncated_by_chars:
+                    if not result["truncated"]:
                         result["warning"] = WARNING_PDF_EXTRACTION_LIMIT
 
         return result
@@ -394,6 +395,8 @@ def parse_docx_bytes(data: bytes, filename: str = "未命名.docx") -> Dict[str,
         result["total_chars"] = total_chars
         result["truncated"] = truncated
 
+        if truncated:
+            return result
         if blocks:
             result["warning"] = (
                 "DOCX 已提取段落、Heading 和表格单元格纯文本。"
@@ -442,10 +445,11 @@ def parse_text_content(
 
     # 字符数限制
     if len(text) > MAX_TEXT_CHARS:
+        original_length = len(text)
         text = text[:MAX_TEXT_CHARS]
         result["truncated"] = True
         result["warning"] = (
-            f"文本长度 {len(text)} 超过上限 {MAX_TEXT_CHARS}，已截断。"
+            f"文本长度 {original_length} 超过上限 {MAX_TEXT_CHARS}，已截断。"
         )
 
     # 规范化

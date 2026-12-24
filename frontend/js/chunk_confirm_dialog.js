@@ -96,15 +96,15 @@ ChunkConfirm._renderSummary = function () {
   if (isShortDoc) {
     items = [
       { value: "不适用", label: "分块数" },
-      { value: totalRequests, label: "总请求数" },
-      { value: ChunkConfirm._formatChars(totalChars), label: "总字符数" },
+      { value: totalRequests, label: "预计模型调用" },
+      { value: ChunkConfirm._formatChars(totalChars), label: "正文字符（不含段间换行）" },
       { value: "否", label: "长文档" }
     ];
   } else {
     items = [
-      { value: totalChunks, label: "分块数（后端）" },
-      { value: totalRequests, label: "总请求数（后端）" },
-      { value: ChunkConfirm._formatChars(totalChars), label: "总字符数" },
+      { value: totalChunks, label: "正文分块" },
+      { value: totalRequests, label: "预计模型调用" },
+      { value: ChunkConfirm._formatChars(totalChars), label: "正文字符（不含段间换行）" },
       { value: ChunkConfirm._formatChars(maxPerChunk), label: "单块上限" }
     ];
     if (isLongDocument) {
@@ -132,6 +132,12 @@ ChunkConfirm._renderSummary = function () {
   }
 
   container.appendChild(stats);
+  if (!isShortDoc) {
+    var hint = document.createElement("p");
+    hint.className = "section-hint";
+    hint.textContent = "分块字数包含块内的段间换行。模型还会收到证据和提示词，实际计费以服务商记录为准。";
+    container.appendChild(hint);
+  }
 };
 
 ChunkConfirm._renderChunkList = function () {
@@ -176,7 +182,7 @@ ChunkConfirm._renderChunkList = function () {
 
     var num = document.createElement("div");
     num.className = "chunk-item-num";
-    num.textContent = (chunk.chunk_index != null ? (chunk.chunk_index + 1) : (i + 1));
+    num.textContent = chunk.chunk_index || (i + 1);
     info.appendChild(num);
 
     var name = document.createElement("div");
@@ -191,7 +197,7 @@ ChunkConfirm._renderChunkList = function () {
       nameText += "（" + parentSection + "）";
     }
     if (chunk.is_paragraph_split) {
-      nameText += " [段落拆分]";
+      nameText += " · 章节分段";
     }
     name.textContent = nameText;
     info.appendChild(name);
@@ -222,21 +228,21 @@ ChunkConfirm._renderChunkList = function () {
 
     var sumNum = document.createElement("div");
     sumNum.className = "chunk-item-num";
-    sumNum.textContent = "★";
+    sumNum.textContent = String(chunks.length + 1);
     sumNum.style.background = "var(--accent-indigo)";
     sumNum.style.color = "#fff";
     sumInfo.appendChild(sumNum);
 
     var sumName = document.createElement("div");
     sumName.className = "chunk-item-name";
-    sumName.textContent = "综合汇总（最终调用，由后端自动发起）";
+    sumName.textContent = "汇总讲解";
     sumInfo.appendChild(sumName);
 
     summaryItem.appendChild(sumInfo);
 
     var sumSize = document.createElement("div");
     sumSize.className = "chunk-item-size";
-    sumSize.textContent = "汇总所有分块结果";
+    sumSize.textContent = "汇总成功分块的摘要和引用编号";
     summaryItem.appendChild(sumSize);
 
     container.appendChild(summaryItem);
@@ -257,9 +263,9 @@ ChunkConfirm._updateConfirmText = function () {
   var isShortDoc = ChunkConfirm.plan.is_short_document === true;
 
   if (isShortDoc) {
-    textEl.textContent = "我确认进行单次 API 调用（短文档，无需分块）";
+    textEl.textContent = "我同意将该文档内容发送给所选模型，调用 1 次。";
   } else if (totalChunks > 1) {
-    textEl.textContent = "我确认以上 " + totalChunks + " 个分块和 " + totalRequests + " 次 API 调用（以后端 chunk-plan 为准）";
+    textEl.textContent = "我同意发送 " + totalChunks + " 个分块并汇总，最多调用模型 " + totalRequests + " 次。";
   } else {
     textEl.textContent = "我确认进行单次 API 调用";
   }
@@ -279,12 +285,7 @@ ChunkConfirm._resetConfirm = function () {
 };
 
 ChunkConfirm._formatChars = function (count) {
-  if (count >= 10000) {
-    return (count / 10000).toFixed(1) + " 万字符";
-  } else if (count >= 1000) {
-    return (count / 1000).toFixed(1) + " K字符";
-  }
-  return count + " 字符";
+  return Number(count).toLocaleString("zh-CN") + " 字符";
 };
 
 ChunkConfirm.isConfirmed = function () {

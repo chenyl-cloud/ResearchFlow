@@ -50,6 +50,7 @@ class DeepSeekProvider(BaseProvider):
             api_key=self._api_key or "missing",
             base_url=self._base_url,
             timeout=self._timeout,
+            max_retries=0,
         )
 
     def _build_async_client(self):
@@ -59,6 +60,7 @@ class DeepSeekProvider(BaseProvider):
             api_key=self._api_key or "missing",
             base_url=self._base_url,
             timeout=self._timeout,
+            max_retries=0,
         )
 
     def set_max_output_tokens(self, tokens: int) -> None:
@@ -69,17 +71,17 @@ class DeepSeekProvider(BaseProvider):
     async def test_connection(self) -> Dict[str, Any]:
         """测试 Key 是否有效（发送最简 chat 请求）。"""
         try:
-            client = self._build_async_client()
-            response = await self._run_with_timeout(
-                client.chat.completions.create(
-                    model=self._model,
-                    messages=[{"role": "user", "content": "ping"}],
-                    max_tokens=4,
-                    temperature=0.0,
-                ),
-                timeout=min(self._timeout, 30.0),
-                on_timeout_msg="DeepSeek 连接测试超时，请检查网络或稍后重试。",
-            )
+            async with self._client_session() as client:
+                response = await self._run_with_timeout(
+                    client.chat.completions.create(
+                        model=self._model,
+                        messages=[{"role": "user", "content": "ping"}],
+                        max_tokens=4,
+                        temperature=0.0,
+                    ),
+                    timeout=min(self._timeout, 30.0),
+                    on_timeout_msg="DeepSeek 连接测试超时，请检查网络或稍后重试。",
+                )
             return {
                 "success": True,
                 "message": "DeepSeek 连接成功。",
@@ -95,21 +97,21 @@ class DeepSeekProvider(BaseProvider):
     async def analyze(self, system_prompt: str, user_prompt: str) -> Dict[str, Any]:
         """非流式分析，要求 JSON 输出。"""
         try:
-            client = self._build_async_client()
-            response = await self._run_with_timeout(
-                client.chat.completions.create(
-                    model=self._model,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    response_format={"type": "json_object"},
-                    max_tokens=self._max_output_tokens,
-                    temperature=self._temperature,
-                ),
-                timeout=self._timeout,
-                on_timeout_msg="DeepSeek 请求超时，请稍后重试或缩短输入内容。",
-            )
+            async with self._client_session() as client:
+                response = await self._run_with_timeout(
+                    client.chat.completions.create(
+                        model=self._model,
+                        messages=[
+                            {"role": "system", "content": system_prompt},
+                            {"role": "user", "content": user_prompt},
+                        ],
+                        response_format={"type": "json_object"},
+                        max_tokens=self._max_output_tokens,
+                        temperature=self._temperature,
+                    ),
+                    timeout=self._timeout,
+                    on_timeout_msg="DeepSeek 请求超时，请稍后重试或缩短输入内容。",
+                )
             content = ""
             if response and response.choices:
                 content = response.choices[0].message.content or ""
@@ -186,4 +188,4 @@ class DeepSeekProvider(BaseProvider):
         if "json" in msg_lower or "parse" in msg_lower:
             return ProviderError("schema_validation_failed", "AI 响应格式错误，无法解析为 JSON。", retryable=False)
 
-        return ProviderError("unknown", msg or "未知错误。", retryable=False)
+        return ProviderError("unknown", "模型请求失败，请检查服务和参数。", retryable=False)

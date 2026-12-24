@@ -162,7 +162,7 @@ def _preprocess_pdf(payload: Dict[str, Any], filename: str) -> Dict[str, Any]:
 
     paragraphs: List[Dict[str, Any]] = []
     para_idx = 1
-    current_section_id = "S0"
+    current_section_id = "S1"
     current_section_title = "未分类"
     current_section_type = "other"
     current_section_start = 1
@@ -272,7 +272,7 @@ def _preprocess_docx(payload: Dict[str, Any], filename: str) -> Dict[str, Any]:
 
     paragraphs: List[Dict[str, Any]] = []
     para_idx = 1
-    current_section_id = "S0"
+    current_section_id = "S1"
     current_section_title = "未分类"
     current_section_type = "other"
     current_section_start = 1
@@ -361,7 +361,7 @@ def _preprocess_text(
 
     paragraphs: List[Dict[str, Any]] = []
     para_idx = 1
-    current_section_id = "S0"
+    current_section_id = "S1"
     current_section_title = "未分类"
     current_section_type = "other"
     current_section_start = 1

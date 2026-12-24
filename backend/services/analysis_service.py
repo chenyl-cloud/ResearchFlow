@@ -26,7 +26,7 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from backend import session_keys
 from backend.providers import get_provider
-from backend.providers.base import BaseProvider, ProviderError
+from backend.providers.base import ProviderError
 from backend.providers.deepseek import DeepSeekProvider
 from backend.providers.glm import GLMProvider
 from backend.schemas import (
@@ -42,7 +42,6 @@ from backend.schemas_v12 import (
     validate_v12_structure,
 )
 from backend.services.evidence_service import (
-    collect_evidence_ids_from_v12_result,
     downgrade_invalid_evidence,
     validate_v12_evidence_ids,
 )
@@ -57,12 +56,10 @@ from backend.services.prompt_service import (
     build_v12_synthesis_user_prompt,
     build_v12_system_prompt,
     build_v12_user_prompt,
-    check_v12_input_length,
     truncate_document,
 )
 from backend.services.chunk_service import (
     DEFAULT_MAX_CHARS,
-    calculate_total_requests,
     extract_chunk_summary,
     split_into_chunks,
 )
@@ -332,24 +329,6 @@ def _build_failure(
 # ============================================================
 # v1.2 论文讲解分析（独立于 v1.1）
 # ============================================================
-from backend.schemas_v12 import (
-    EVIDENCE_TYPE_MODEL_INFERENCE,
-    EVIDENCE_TYPE_NEEDS_VERIFICATION,
-    normalize_v12_result,
-    validate_v12_structure,
-)
-from backend.services.evidence_service import (
-    downgrade_invalid_evidence,
-    validate_v12_evidence_ids,
-)
-from backend.services.prompt_service import (
-    MAX_V12_INPUT_LENGTH,
-    build_v12_system_prompt,
-    build_v12_user_prompt,
-    check_v12_input_length,
-)
-
-
 async def analyze_v12_with_provider(
     provider_id: str,
     model: str,
@@ -407,7 +386,7 @@ async def analyze_v12_with_provider(
     # 3. 构造 Prompt
     system_prompt = build_v12_system_prompt(depth)
     try:
-        document_text, user_prompt = build_v12_user_prompt(parsed_document, depth)
+        _, user_prompt = build_v12_user_prompt(parsed_document, depth)
     except Exception as exc:
         return _build_v12_failure(
             "prompt_build_failed", f"Prompt 构造失败: {type(exc).__name__}",
@@ -415,12 +394,14 @@ async def analyze_v12_with_provider(
         )
 
     # 4. 长度校验：超过 20,000 字符直接拒绝
-    within_limit, char_count = check_v12_input_length(document_text)
-    if not within_limit:
+    # Match the frontend's extraction count. Page labels and paragraph IDs
+    # are prompt metadata, not paper text. Never trust a client-provided total.
+    char_count = sum(len(p.get("text") or "") for p in parsed_document["paragraphs"])
+    if char_count > MAX_V12_INPUT_LENGTH:
         return _build_v12_failure(
             "input_too_long",
             f"文档正文 {char_count} 字符超过单次分析上限 {MAX_V12_INPUT_LENGTH} 字符，"
-            f"需要长论文分块功能（阶段 E）支持。",
+            "请使用长论文分块分析。",
             model, provider_id, depth, start_time, status_code=413,
         )
 
@@ -449,17 +430,15 @@ async def analyze_v12_with_provider(
     try:
         result = await provider.analyze(system_prompt, user_prompt)
     except ProviderError as exc:
-        provider.clear_key()
         return _build_v12_failure(
             exc.error_type, exc.message, model, provider_id, depth, start_time,
-            status_code=exc.status_code, retryable=exc.retryable,
+            status_code=exc.status_code, retryable=exc.retryable, total_requests=1,
         )
-    except Exception as exc:
-        provider.clear_key()
+    except Exception:
         # 不暴露原始异常细节（可能含 Key 或正文片段）
         return _build_v12_failure(
             "unknown", "AI 调用失败，请稍后重试。",
-            model, provider_id, depth, start_time,
+            model, provider_id, depth, start_time, total_requests=1,
         )
     finally:
         provider.clear_key()
@@ -534,7 +513,7 @@ async def analyze_v12_with_provider(
         generated_at=generated_at,
         chunked=False,
         total_chunks=0,
-        token_usage=result.get("usage", {}),
+        token_usage=result.get("usage", {}), evidence=evidence_list,
     )
     warnings.extend(norm_warnings)
 
@@ -575,10 +554,12 @@ def _build_v12_failure(
     usage: Optional[Dict[str, Any]] = None,
     status_code: int = 0,
     retryable: bool = False,
+    total_requests: int = 0,
 ) -> Dict[str, Any]:
     """构造 v1.2 失败响应。"""
     duration_ms = int((time.time() - start_time) * 1000)
     return {
+        "total_requests": total_requests,
         "success": False,
         "ai_analysis": None,
         "raw_content": "",
@@ -641,9 +622,7 @@ async def analyze_chunked_with_provider(
     }
     """
     start_time = time.time()
-    warnings: List[str] = []
     depth = "detailed" if analysis_depth != "brief" else "brief"
-    total_usage: Dict[str, int] = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
 
     # 1. 校验 ParsedDocument
     if not isinstance(parsed_document, dict):
@@ -682,211 +661,148 @@ async def analyze_chunked_with_provider(
     except ProviderError as exc:
         return _build_chunked_failure(
             exc.error_type, exc.message, model, provider_id, depth, start_time,
-            total_chunks, calculate_total_requests(total_chunks),
+            total_chunks, 0,
             status_code=getattr(exc, "status_code", 0), retryable=exc.retryable,
         )
 
-    # 5. 逐块分析
-    chunk_results: List[Dict[str, Any]] = []
-    chunk_summaries: List[Dict[str, Any]] = []
-    skipped_chunks: List[int] = []
-
-    for chunk in chunks:
-        chunk_idx = chunk.get("chunk_index", 0)
-        chunk_text, chunk_prompt = build_v12_chunk_user_prompt(
-            chunk, total_chunks, depth
-        )
-
-        try:
-            sys_prompt = build_v12_chunk_system_prompt()
-            result = await provider.analyze(sys_prompt, chunk_prompt)
-            content = result.get("content", "")
-            usage = result.get("usage") or {}
-            total_usage["prompt_tokens"] += usage.get("prompt_tokens", 0)
-            total_usage["completion_tokens"] += usage.get("completion_tokens", 0)
-            total_usage["total_tokens"] += usage.get("total_tokens", 0)
-
-            # 解析 JSON
-            ai_data = parse_ai_json_v12(content)
-            if ai_data is None:
-                chunk_results.append({
-                    "chunk_index": chunk_idx,
-                    "success": False,
-                    "error_type": "invalid_json",
-                    "error_message": "AI 返回无法解析为 JSON。",
-                    "raw_content": content[:500],
-                })
-                skipped_chunks.append(chunk_idx)
-                warnings.append(f"块 {chunk_idx} JSON 解析失败，已跳过。")
-                continue
-
-            # 标准化（用于提取摘要）
-            normalized, norm_warns = normalize_v12_result(
-                ai_data, provider=pid, model=model,
-                chunked=True,
+    try:
+        if isinstance(provider, (DeepSeekProvider, GLMProvider)):
+            provider.set_max_output_tokens(
+                provider.V12_DETAILED_MAX_OUTPUT_TOKENS if depth == "detailed"
+                else provider.V12_MAX_OUTPUT_TOKENS
             )
-            # 校验本块 evidence_id
-            valid_evids = set(chunk.get("evidence_ids") or [])
-            invalid_ids, _ = validate_v12_evidence_ids(normalized, valid_evids)
-            if invalid_ids:
-                normalized = downgrade_invalid_evidence(normalized, invalid_ids)
-                warnings.append(f"块 {chunk_idx} 有 {len(invalid_ids)} 条无效 evidence 引用。")
+        return await _analyze_chunks(provider, chunks, pid, model, depth, start_time)
+    finally:
+        # Includes client disconnects while a model request is in flight.
+        provider.clear_key()
 
-            # 保存块结果
-            chunk_results.append({
-                "chunk_index": chunk_idx,
-                "success": True,
-                "ai_analysis": normalized,
-                "raw_content": content[:200],
-                "section_titles": chunk.get("section_titles", []),
-                "char_count": chunk.get("char_count", 0),
-            })
 
-            # 提取摘要
-            summary = extract_chunk_summary(normalized)
-            summary["chunk_index"] = chunk_idx
-            summary["section_titles"] = chunk.get("section_titles", [])
-            chunk_summaries.append(summary)
-
-        except ProviderError as exc:
-            chunk_results.append({
-                "chunk_index": chunk_idx,
-                "success": False,
-                "error_type": exc.error_type,
-                "error_message": exc.message,
-                "raw_content": "",
-            })
-            skipped_chunks.append(chunk_idx)
-            warnings.append(f"块 {chunk_idx} 分析失败 ({exc.error_type})，已跳过。")
-            continue
-        except Exception:
-            chunk_results.append({
-                "chunk_index": chunk_idx,
-                "success": False,
-                "error_type": "unknown",
-                "error_message": "未知错误",
-                "raw_content": "",
-            })
-            skipped_chunks.append(chunk_idx)
-            warnings.append(f"块 {chunk_idx} 未知错误，已跳过。")
-            continue
-
-    # 6. 综合分析（若有至少一个成功块）
-    success_count = len(chunk_summaries)
-    if success_count == 0:
-        try:
-            provider.clear_key()
-        except Exception:
-            pass
-        return {
-            "success": False,
-            "ai_analysis": None,
-            "chunk_results": chunk_results,
-            "chunk_summaries": [],
-            "skipped_chunks": skipped_chunks,
-            "total_chunks": total_chunks,
-            "total_requests": total_chunks + 1,
-            "usage": total_usage,
-            "model": model,
-            "provider": pid,
-            "duration_ms": int((time.time() - start_time) * 1000),
-            "analysis_depth": depth,
-            "partial": False,
-            "invalid_evidence_count": 0,
-            "warnings": warnings + ["所有分块均失败，无法生成综合结果。"],
-            "error": {
-                "error_type": "all_chunks_failed",
-                "message": "所有分块均失败，无法生成综合结果。",
-                "retryable": True,
-                "status_code": 0,
-            },
-        }
-
-    # 构造综合请求
-    all_evidence = parsed_document.get("evidence") or []
-    synthesis_text, synthesis_prompt = build_v12_synthesis_user_prompt(
-        chunk_summaries, all_evidence, skipped_chunks, depth,
+def _has_summary(data):
+    """An empty object or placeholders alone do not justify a paid synthesis."""
+    summary = data.get("summaries") if isinstance(data, dict) else None
+    return isinstance(summary, dict) and any(
+        isinstance(value, str) and value.strip() not in ("", MISSING_INFO_TEXT_V12)
+        for value in (summary.get("one_sentence"), summary.get("brief"), summary.get("detailed"))
     )
 
-    final_result: Dict[str, Any] = {}
-    synthesis_success = False
 
+async def _analyze_chunks(provider, chunks, pid, model, depth, start_time):
+    """The model sees each block separately. Final synthesis receives summaries and IDs."""
+    started = 0
+    total_chunks = len(chunks)
+    total_usage = {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}
+    results, summaries, skipped, warnings = [], [], [], []
+    references = {}
+    invalid_ids = set()
+
+    def failure(kind, message, retryable=True, status_code=0):
+        result = _build_chunked_failure(
+            kind, message, model, pid, depth, start_time, total_chunks, started,
+            usage=total_usage, status_code=status_code, retryable=retryable,
+        )
+        result.update(chunk_results=results, skipped_chunks=skipped, warnings=warnings)
+        return result
+
+    async def request_json(system, prompt):
+        nonlocal started
+        started += 1
+        result = await provider.analyze(system, prompt)
+        usage = result.get("usage") or {}
+        for field in total_usage:
+            total_usage[field] += usage.get(field) or 0
+        return parse_ai_json_v12(result.get("content", ""))
+
+    for chunk in chunks:
+        index = chunk["chunk_index"]
+        status = {"chunk_index": index, "success": False, "char_count": chunk["char_count"]}
+        results.append(status)
+        _, prompt = build_v12_chunk_user_prompt(chunk, total_chunks, depth)
+        try:
+            data = await request_json(build_v12_chunk_system_prompt(), prompt)
+        except ProviderError as exc:
+            status["error_type"] = exc.error_type
+            skipped.append(index)
+            if exc.error_type in {"auth_failed", "insufficient_balance", "rate_limited"}:
+                warnings.append(f"第 {index} 块请求被拒绝，已停止后续调用。")
+                return failure(exc.error_type, exc.message, exc.retryable, exc.status_code)
+            warnings.append(f"第 {index} 块请求失败，已跳过。")
+            continue
+        except Exception:
+            status["error_type"] = "unknown"
+            skipped.append(index)
+            warnings.append(f"第 {index} 块请求异常，已跳过。")
+            continue
+        if not _has_summary(data):
+            status["error_type"] = "invalid_json"
+            skipped.append(index)
+            warnings.append(f"第 {index} 块没有可用摘要，已跳过。")
+            continue
+
+        # Validate raw references before normalization fills missing fields.
+        # downgrade_invalid_evidence mutates its argument and returns field paths.
+        bad, used = validate_v12_evidence_ids(data, chunk["evidence_list"])
+        if bad:
+            downgrade_invalid_evidence(data, bad)
+            invalid_ids.update(bad)
+            warnings.append(f"第 {index} 块有 {len(bad)} 个证据编号无法核对。")
+        normalized, _ = normalize_v12_result(
+            data, provider=pid, model=model, chunked=True, evidence=chunk["evidence_list"],
+        )
+        summary = extract_chunk_summary(normalized)
+        summary.pop("section_titles", None)
+        if all(summary[k] in ("", MISSING_INFO_TEXT_V12) for k in ("one_sentence", "brief")):
+            summary["brief"] = normalized["summaries"]["detailed"]
+        summary.update(chunk_index=index, evidence_ids=used)
+        cited = set(used)
+        for ev in chunk["evidence_list"]:
+            eid = ev["evidence_id"]
+            if eid in cited:
+                references[eid] = {"evidence_id": eid, "page_num": ev.get("page_num")}
+        summaries.append(summary)
+        status["success"] = True
+
+    if not summaries:
+        return failure("all_chunks_failed", "所有分块均失败，未发送汇总请求。")
+
+    # Only IDs actually cited by successful chunks are eligible for synthesis.
+    allowed = list(references.values())
+    _, prompt = build_v12_synthesis_user_prompt(summaries, allowed, skipped, depth)
     try:
-        sys_prompt = build_v12_synthesis_system_prompt()
-        syn_result = await provider.analyze(sys_prompt, synthesis_prompt)
-        syn_content = syn_result.get("content", "")
-        syn_usage = syn_result.get("usage") or {}
-        total_usage["prompt_tokens"] += syn_usage.get("prompt_tokens", 0)
-        total_usage["completion_tokens"] += syn_usage.get("completion_tokens", 0)
-        total_usage["total_tokens"] += syn_usage.get("total_tokens", 0)
-
-        ai_data = parse_ai_json_v12(syn_content)
-        if ai_data is not None:
-            # 标准化
-            final_result, norm_warns = normalize_v12_result(
-                ai_data, provider=pid, model=model,
-                chunked=True,
-                total_chunks=total_chunks,
-                token_usage=syn_usage,
-            )
-            warnings.extend(norm_warns)
-
-            # 校验全局 evidence_id
-            valid_evids = {e.get("evidence_id", "") for e in all_evidence}
-            invalid_ids, _ = validate_v12_evidence_ids(final_result, valid_evids)
-            invalid_count = len(invalid_ids)
-            if invalid_ids:
-                final_result = downgrade_invalid_evidence(final_result, invalid_ids)
-                warnings.append(f"综合结果有 {invalid_count} 条无效 evidence 引用，已降级。")
-
-            synthesis_success = True
-        else:
-            warnings.append("综合结果 JSON 解析失败，返回空结构。")
-            final_result = create_empty_v12_analysis()
-            partial = True
-            invalid_count = 0
-
+        data = await request_json(build_v12_synthesis_system_prompt(), prompt)
     except ProviderError as exc:
-        warnings.append(f"综合分析失败: {exc.error_type}")
-        final_result = create_empty_v12_analysis()
-        partial = True
-        invalid_count = 0
+        return failure(exc.error_type, exc.message, exc.retryable, exc.status_code)
     except Exception:
-        warnings.append("综合分析未知错误。")
-        final_result = create_empty_v12_analysis()
-        partial = True
-        invalid_count = 0
+        return failure("synthesis_failed", "汇总请求失败，请检查服务状态。")
+    if not _has_summary(data):
+        return failure("synthesis_failed", "汇总结果缺少可用的结构化摘要。")
 
-    # 清理
-    try:
-        provider.clear_key()
-    except Exception:
-        pass
-
-    duration_ms = int((time.time() - start_time) * 1000)
-
+    bad, _ = validate_v12_evidence_ids(data, allowed)
+    if bad:
+        downgrade_invalid_evidence(data, bad)
+        invalid_ids.update(bad)
+        warnings.append(f"汇总有 {len(bad)} 个证据编号无法核对。")
+    final_result, norm_warnings = normalize_v12_result(
+        data, provider=pid, model=model, chunked=True, total_chunks=total_chunks,
+        token_usage=total_usage, evidence=allowed,
+    )
+    warnings.extend(norm_warnings)
     return {
-        "success": synthesis_success,
+        "success": True,
         "ai_analysis": final_result,
-        "chunk_results": chunk_results,
-        "chunk_summaries": chunk_summaries,
-        "skipped_chunks": skipped_chunks,
+        "chunk_results": results,
+        "chunk_summaries": summaries,
+        "skipped_chunks": skipped,
         "total_chunks": total_chunks,
-        "total_requests": total_chunks + 1,
+        "total_requests": started,
         "usage": total_usage,
         "model": model,
         "provider": pid,
-        "duration_ms": duration_ms,
+        "duration_ms": int((time.time() - start_time) * 1000),
         "analysis_depth": depth,
-        "partial": (not synthesis_success) or len(skipped_chunks) > 0,
-        "invalid_evidence_count": invalid_count if synthesis_success else 0,
+        "partial": bool(warnings),
+        "invalid_evidence_count": len(invalid_ids),
         "warnings": warnings,
-        "error": None if synthesis_success else {
-            "error_type": "synthesis_failed",
-            "message": "综合分析失败，返回空结构。",
-            "retryable": True,
-            "status_code": 0,
-        },
+        "error": None,
     }
 
 
@@ -1012,13 +928,7 @@ def _build_v12_diagnostics(
     """
     paragraphs = parsed_document.get("paragraphs") or []
     evidence = parsed_document.get("evidence") or []
-    sections = parsed_document.get("sections") or []
-
-    # 第一段前 80 字符的脱敏预览（仅用于确认正文已传入）
-    first_para_preview = ""
-    if paragraphs and isinstance(paragraphs[0], dict):
-        first_text = paragraphs[0].get("text") or ""
-        first_para_preview = first_text[:80]
+    from backend.schemas_v12 import V12_TOP_LEVEL_KEYS
 
     # 原始响应的顶层字段列表（不包含内容）
     raw_top_keys: List[str] = []
@@ -1028,12 +938,11 @@ def _build_v12_diagnostics(
         if json_str:
             peek = json.loads(json_str)
             if isinstance(peek, dict):
-                raw_top_keys = list(peek.keys())
+                raw_top_keys = [k for k in peek if k in V12_TOP_LEVEL_KEYS]
     except Exception:
         pass
 
     # 标准化后缺失的顶层字段
-    from backend.schemas_v12 import V12_TOP_LEVEL_KEYS, MISSING_INFO_TEXT_V12
     missing_top_level_keys: List[str] = []
     for key in V12_TOP_LEVEL_KEYS:
         if key == "metadata":

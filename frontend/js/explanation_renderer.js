@@ -54,6 +54,15 @@ ExplanationRenderer.init = function () {
   ExplanationRenderer._els.resultTabs = document.getElementById("resultTabs");
   ExplanationRenderer._els.resultContent = document.getElementById("resultContent");
   ExplanationRenderer.validateRendererRegistry();
+  document.addEventListener("keydown", function (event) {
+    var overlay = document.getElementById("modalOverlay");
+    if (!overlay || overlay.style.display !== "flex") return;
+    if (event.key === "Escape") ExplanationRenderer._closeModal();
+    if (event.key === "Tab") {
+      event.preventDefault();
+      overlay.querySelector(".modal-close").focus();
+    }
+  });
 };
 
 /**
@@ -366,6 +375,7 @@ ExplanationRenderer._renderTabs = function () {
     var tab = document.createElement("button");
     tab.className = "result-tab";
     tab.setAttribute("data-block", def.key);
+    tab.setAttribute("aria-pressed", String(def.key === ExplanationRenderer._activeTab));
     tab.textContent = def.num + " " + def.title;
 
     if (def.key === ExplanationRenderer._activeTab) {
@@ -387,6 +397,7 @@ ExplanationRenderer._switchTab = function (blockKey) {
   var tabs = ExplanationRenderer._els.resultTabs.querySelectorAll(".result-tab");
   for (var i = 0; i < tabs.length; i++) {
     var tab = tabs[i];
+    tab.setAttribute("aria-pressed", String(tab.getAttribute("data-block") === blockKey));
     if (tab.getAttribute("data-block") === blockKey) {
       tab.classList.add("active");
     } else {
@@ -592,7 +603,7 @@ ExplanationRenderer._renderTermClassroom = function (container, data) {
       }
     }
 
-    if (t.prerequisites && t.prerequisites.length > 0) {
+    if (Array.isArray(t.prerequisites) && t.prerequisites.length > 0) {
       var prereq = document.createElement("div");
       prereq.style.fontSize = "0.82rem";
       prereq.style.color = "var(--text-secondary)";
@@ -600,7 +611,7 @@ ExplanationRenderer._renderTermClassroom = function (container, data) {
       card.appendChild(prereq);
     }
 
-    if (t.similar_concepts && t.similar_concepts.length > 0) {
+    if (Array.isArray(t.similar_concepts) && t.similar_concepts.length > 0) {
       var sim = document.createElement("div");
       sim.style.fontSize = "0.82rem";
       sim.style.color = "var(--text-secondary)";
@@ -654,7 +665,7 @@ ExplanationRenderer._renderExperiments = function (container, data) {
   var supports = data.supports_conclusion;
   var supportsEl = document.createElement("div");
   supportsEl.style.marginBottom = "8px";
-  supportsEl.textContent = "是否支持论文结论：" + (supports ? "是" : "否");
+  supportsEl.textContent = "是否支持论文结论：" + (supports === true ? "是" : supports === false ? "否" : "未给出判断");
   sec.appendChild(supportsEl);
 
   var reasoningEl = document.createElement("div");
@@ -716,7 +727,7 @@ ExplanationRenderer._renderReproduction = function (container, data) {
       head.textContent = (r.phase || ("阶段 " + (i + 1))) + (r.duration ? "（" + r.duration + "）" : "");
       item.appendChild(head);
 
-      if (r.tasks && r.tasks.length > 0) {
+      if (Array.isArray(r.tasks) && r.tasks.length > 0) {
         var ul = document.createElement("ul");
         ul.style.margin = "0";
         ul.style.paddingLeft = "20px";
@@ -778,7 +789,13 @@ ExplanationRenderer._renderEvidenceMap = function (container, data) {
     conclusion.textContent = kc.conclusion || ExplanationRenderer._MISSING_TEXT;
     item.appendChild(conclusion);
 
-    if (kc.evidence_ids && kc.evidence_ids.length > 0) {
+    if (kc.requires_review || !Array.isArray(kc.evidence_ids) || !kc.evidence_ids.length) {
+      var caution = document.createElement("p");
+      caution.className = "status-warning";
+      caution.textContent = "需核验原文，证据缺失或不完整。";
+      item.appendChild(caution);
+    }
+    if (Array.isArray(kc.evidence_ids) && kc.evidence_ids.length > 0) {
       var evList = document.createElement("div");
       evList.style.fontSize = "0.85rem";
       evList.style.marginBottom = "4px";
@@ -789,7 +806,7 @@ ExplanationRenderer._renderEvidenceMap = function (container, data) {
 
       for (var j = 0; j < kc.evidence_ids.length; j++) {
         if (j > 0) evList.appendChild(document.createTextNode("、"));
-        var evSpan = document.createElement("span");
+        var evSpan = document.createElement("button");
         evSpan.className = "evidence-ref";
         evSpan.textContent = kc.evidence_ids[j];
         evSpan.setAttribute("data-evidence-id", kc.evidence_ids[j]);
@@ -808,7 +825,7 @@ ExplanationRenderer._renderEvidenceMap = function (container, data) {
       item.appendChild(evList);
     }
 
-    if (kc.page_nums && kc.page_nums.length > 0) {
+    if (Array.isArray(kc.page_nums) && kc.page_nums.length > 0) {
       var pageList = document.createElement("div");
       pageList.style.fontSize = "0.82rem";
       pageList.style.color = "var(--text-secondary)";
@@ -839,7 +856,7 @@ ExplanationRenderer._renderMetadata = function (container, data) {
   var rows = [
     { label: "Provider", value: meta.provider || data.provider || "—" },
     { label: "模型", value: meta.model || data.model || "—" },
-    { label: "讲解深度", value: meta.analysis_depth || "—" },
+    { label: "讲解深度", value: meta.analysis_depth === "detailed" ? "详细" : "简要" },
     { label: "生成时间", value: meta.generated_at || data.generated_at || "—" },
     { label: "是否分块", value: (meta.chunked || data.chunked) ? "是" : "否" },
     { label: "总分块数", value: meta.total_chunks || data.total_chunks || 0 },
@@ -1017,7 +1034,7 @@ ExplanationRenderer._renderEvidenceIdList = function (container, label, ids) {
   }
 
   for (var i = 0; i < ids.length; i++) {
-    var span = document.createElement("span");
+    var span = document.createElement("button");
     span.className = "evidence-ref";
     span.textContent = ids[i];
     span.setAttribute("data-evidence-id", ids[i]);
@@ -1039,6 +1056,12 @@ ExplanationRenderer._renderEvidenceIdList = function (container, label, ids) {
   }
 };
 
+ExplanationRenderer._fieldLabels = {
+  name: "名称", type: "类型", description: "说明", purpose: "作用", input: "输入", output: "输出",
+  detail: "细节", value: "数值", note: "备注", scale: "规模", finding: "发现", metric: "指标",
+  comparison: "对比", claim: "结论", reasoning: "依据"
+};
+
 ExplanationRenderer._renderDictList = function (container, label, items, fields) {
   var sec = ExplanationRenderer._createSection(container, label);
 
@@ -1057,13 +1080,13 @@ ExplanationRenderer._renderDictList = function (container, label, items, fields)
     var factType = item.evidence_type || "model_explanation";
     var requiresReview = !!item.requires_review;
 
-    // 构造文本：将 fields 拼成一行
+    // 按字段显示原始值，0 和 false 也有含义。
     var textParts = [];
     for (var j = 0; j < fields.length; j++) {
       var f = fields[j];
       var v = item[f];
-      if (v && String(v).trim()) {
-        textParts.push(f + ": " + v);
+      if (v != null && String(v).trim()) {
+        textParts.push((ExplanationRenderer._fieldLabels[f] || f) + "：" + v);
       }
     }
     var text = textParts.length > 0 ? textParts.join("；") : ExplanationRenderer._MISSING_TEXT;
@@ -1125,7 +1148,7 @@ ExplanationRenderer._createFactItem = function (fact) {
 
     var evContainer = document.createElement("span");
     for (var i = 0; i < fact.evidence_ids.length; i++) {
-      var evSpan = document.createElement("span");
+      var evSpan = document.createElement("button");
       evSpan.className = "evidence-ref";
       evSpan.textContent = "[" + fact.evidence_ids[i] + "]";
       evSpan.setAttribute("data-evidence-id", fact.evidence_ids[i]);
@@ -1190,10 +1213,10 @@ ExplanationRenderer._showEvidencePopup = function (evidenceId) {
     meta.style.color = "var(--text-secondary)";
 
     var metaParts = [];
-    if (evidence.evidence_id) metaParts.push("ID: " + evidence.evidence_id);
+    if (evidence.evidence_id) metaParts.push(evidence.evidence_id);
+    var position = /^P(\d+)-S(\d+)$/.exec(evidence.evidence_id || "");
+    if (position) metaParts.push("第 " + position[1] + " 段第 " + position[2] + " 句");
     if (evidence.page_num) metaParts.push("第 " + evidence.page_num + " 页");
-    if (evidence.paragraph_id) metaParts.push(evidence.paragraph_id);
-    if (evidence.section_id) metaParts.push(evidence.section_id);
     meta.textContent = metaParts.join(" · ");
     popup.appendChild(meta);
 
@@ -1239,7 +1262,10 @@ ExplanationRenderer._showModal = function (title, renderBody) {
   if (renderBody) renderBody(body);
   container.appendChild(body);
 
+  ExplanationRenderer.returnFocus = document.activeElement;
   overlay.style.display = "flex";
+  closeBtn.setAttribute("aria-label", "关闭证据原句");
+  if (closeBtn.focus) closeBtn.focus();
 
   var backdrop = overlay.querySelector(".modal-backdrop");
   if (backdrop) {
@@ -1251,5 +1277,10 @@ ExplanationRenderer._closeModal = function () {
   var overlay = document.getElementById("modalOverlay");
   if (overlay) {
     overlay.style.display = "none";
+    var trigger = ExplanationRenderer.returnFocus;
+    ExplanationRenderer.returnFocus = null;
+    if (trigger && trigger.isConnected && trigger.focus) trigger.focus();
+    var container = document.getElementById("modalContainer");
+    if (container) container.textContent = "";
   }
 };

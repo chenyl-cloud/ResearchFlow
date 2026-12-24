@@ -1,0 +1,247 @@
+{
+  "summaries": {
+    "one_sentence": "样本数同样减半，从第一个点开始会漏掉峰值 8，从第二个点开始则能保留它。",
+    "brief": "原序列为 1、4、2、8、3、6。从第一个点开始，保留的三个值是 1、2、3，最大值下降了 5。改从第二个点开始，保留 4、8、6，最大值仍为 8。",
+    "detailed": "决定这次结果的是采样起点。最高点恰好落在第四个位置，第一种方案跳过了它，第二种方案保留了它。这是一个反例，说明固定间隔采样未必保留最大值。仅凭这一组数据无法判断哪种起点在其他信号上更好。"
+  },
+  "research_context": {
+    "background": "降低采样频率可以减少数据量，但可能遗漏短时变化。",
+    "problem": "减少采样，能否保留信号峰值？",
+    "objective": "在相同采样数量下，检查起点对峰值的影响。",
+    "supporting_evidence_ids": [
+      "P1-S1",
+      "P2-S1"
+    ]
+  },
+  "input_output": {
+    "inputs": [
+      {
+        "name": "合成读数",
+        "type": "一维序列",
+        "description": "1、4、2、8、3、6"
+      }
+    ],
+    "outputs": [
+      {
+        "name": "最大值",
+        "type": "数值",
+        "description": "原始值和两种采样结果分别为 8、3 和 8。"
+      }
+    ],
+    "training_phase": "无需训练。",
+    "inference_phase": "选取读数并计算各自的最大值。"
+  },
+  "method_explanation": {
+    "modules": [
+      {
+        "name": "固定间隔采样",
+        "purpose": "用三个值表示六个读数",
+        "input": "六个读数与起点",
+        "output": "三个读数",
+        "detail": "按原顺序每两个位置取一次，分别测试两种起点。"
+      }
+    ],
+    "causal_chain": [
+      "采样起点改变",
+      "第 4 个点被跳过或保留",
+      "记录的最大值随之改变"
+    ],
+    "flow_steps": [
+      {
+        "step_id": "1",
+        "name": "选取奇数位置",
+        "detail": "保留 1、2、3。",
+        "evidence_id": "P3-S1",
+        "evidence_type": "direct_extract"
+      }
+    ]
+  },
+  "term_classroom": {
+    "terms": [
+      {
+        "english_term": "Downsampling",
+        "chinese_name": "降采样",
+        "plain_explanation": "在这里指按固定间隔减少记录点数。",
+        "formal_definition": "把原序列中间隔相同的一组点按顺序取出，组成采样频率更低的序列。",
+        "role_in_paper": "让两种起点在样本数相同的条件下比较各自保留的峰值。",
+        "evidence_id": "P3-S1",
+        "evidence_type": "direct_extract"
+      }
+    ]
+  },
+  "experimental_setup": {
+    "parameters": [
+      {
+        "name": "步长",
+        "value": "2",
+        "note": "每两个位置取一次",
+        "evidence_id": "P3-S1",
+        "evidence_type": "direct_extract"
+      }
+    ],
+    "datasets": [
+      {
+        "name": "合成序列",
+        "description": "仅用于教学",
+        "scale": "6 个点",
+        "evidence_id": "P2-S1",
+        "evidence_type": "direct_extract"
+      }
+    ],
+    "metrics": [
+      {
+        "name": "峰值差",
+        "description": "原峰值减去采样后的峰值",
+        "evidence_id": "P4-S1",
+        "evidence_type": "direct_extract"
+      }
+    ]
+  },
+  "experiments": {
+    "baselines": [
+      {
+        "name": "完整序列",
+        "description": "保留所有点，峰值 8",
+        "evidence_id": "P4-S1",
+        "evidence_type": "direct_extract"
+      }
+    ],
+    "ablation_studies": [
+      {
+        "name": "改变起点",
+        "finding": "从第二点起能保留最高读数。",
+        "evidence_id": "P5-S1",
+        "evidence_type": "direct_extract"
+      }
+    ],
+    "main_results": [
+      {
+        "metric": "从第一点开始的峰值差",
+        "value": "5",
+        "comparison": "8 − 3",
+        "evidence_id": "P4-S1",
+        "evidence_type": "direct_extract"
+      }
+    ],
+    "supports_conclusion": true,
+    "support_reasoning": "两种方案对同一序列、同一采样数量给出不同的最大值。"
+  },
+  "contributions": {
+    "author_declared": [
+      {
+        "claim": "用六个点构造一个可能漏峰的反例。",
+        "evidence_id": "P4-S1",
+        "evidence_type": "direct_extract"
+      }
+    ],
+    "model_inferred": []
+  },
+  "limitations": {
+    "author_acknowledged": [
+      {
+        "claim": "单组样本无法估计平均误差。",
+        "evidence_id": "P6-S1",
+        "evidence_type": "direct_extract"
+      }
+    ],
+    "model_inferred": []
+  },
+  "reproduction": {
+    "conditions": [
+      "使用文中的六个整数即可。"
+    ],
+    "difficulties": [
+      "注意下标从 1 开始。"
+    ],
+    "minimal_roadmap": [
+      {
+        "phase": "手算",
+        "duration": "约 1 分钟",
+        "tasks": [
+          "分别取奇数、偶数位置。",
+          "比较最大值与原始峰值。"
+        ]
+      }
+    ]
+  },
+  "learning_guide": {
+    "prerequisites": [
+      "最大值、间隔采样"
+    ],
+    "next_steps": [
+      "交换第三和第四个读数，重新计算两种结果。"
+    ]
+  },
+  "evidence_map": {
+    "key_conclusions": [
+      {
+        "conclusion": "从第一点开始，峰值由 8 降到 3。",
+        "evidence_ids": [
+          "P3-S1",
+          "P4-S1"
+        ]
+      },
+      {
+        "conclusion": "从第二点开始可以保留峰值 8。",
+        "evidence_ids": [
+          "P5-S1"
+        ]
+      },
+      {
+        "conclusion": "不能从一个反例推断平均误差。",
+        "evidence_ids": [
+          "P6-S1"
+        ]
+      }
+    ]
+  },
+  "metadata": {
+    "title": "减少采样，能否保留信号峰值？",
+    "provider": "本地示例",
+    "model": "预设讲解",
+    "chunked": false,
+    "sample": true
+  },
+  "_meta": {
+    "provider": "本地示例",
+    "model": "预设讲解",
+    "analysis_depth": "detailed",
+    "duration_ms": 0,
+    "usage": {
+      "prompt_tokens": 0,
+      "completion_tokens": 0,
+      "total_tokens": 0
+    },
+    "partial": false,
+    "warnings": [],
+    "invalid_evidence_count": 0,
+    "skipped_chunks": [],
+    "chunk_results": [],
+    "chunk_summaries": [],
+    "total_chunks": 0,
+    "total_requests": 0,
+    "generated_at": "",
+    "chunked": false,
+    "diagnostics": null,
+    "payload_found": true,
+    "payload_source": "ai_analysis"
+  },
+  "_title": "合成信号示例",
+  "export_time": "2026-12-24T15:33:42.292Z",
+  "export_version": "v1.2.1",
+  "schema_keys": [
+    "summaries",
+    "research_context",
+    "input_output",
+    "method_explanation",
+    "term_classroom",
+    "experimental_setup",
+    "experiments",
+    "contributions",
+    "limitations",
+    "reproduction",
+    "learning_guide",
+    "evidence_map",
+    "metadata"
+  ]
+}
