@@ -2,7 +2,7 @@
 
 **读一篇论文，随时回到原句。** 研流把研究问题、方法、实验、局限和复现思路整理成 13 个模块。点击带编号的结论，可以核对它引用的句子和可用的 PDF 页码。
 
-[五分钟试用](docs/quickstart.md) · [合成原文](examples/signal.txt) · [Markdown 讲解](examples/signal.md) · [JSON 数据](examples/signal.json) · [版本记录](CHANGELOG.md)
+[五分钟试用](docs/quickstart.md) · [合成原文](examples/signal.txt) · [Markdown 讲解](examples/signal.md) · [JSON 数据](examples/signal.json) · [下载 v1.2.1 源码](https://github.com/chenyl-cloud/ResearchFlow/releases/tag/v1.2.1) · [版本记录](CHANGELOG.md)
 
 | 1　导入并检查提取结果 | 2　阅读分层讲解 |
 | --- | --- |
@@ -70,7 +70,7 @@ py -3.12 -m venv .venv
 
 ## 开发和验证
 
-[前端与测试指南](frontend/README.md) 收录了 Python、Node.js 和真实浏览器的验证命令。本次 v1.2.1 候选版本用模拟服务验证两家接口的请求行为，未调用真实模型。实际模型权限、输出质量、延迟和费用取决于所用账户与服务。
+[前端与测试指南](frontend/README.md) 收录了 Python、Node.js 和真实浏览器的验证命令。v1.2.1 用模拟服务验证了两家接口的请求行为，未调用真实模型。实际模型权限、输出质量、延迟和费用取决于所用账户与服务。
 
 - [启动入口](backend/launch.py) 与 [本机接口](backend/main.py)
 - [文档解析](backend/services/document_parser.py)、[预处理](backend/services/preprocess_service.py)、[证据索引](backend/services/evidence_service.py)

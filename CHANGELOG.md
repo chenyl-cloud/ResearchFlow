@@ -1,6 +1,6 @@
 # 版本记录
 
-## v1.2.1 · 待发布
+## [v1.2.1](https://github.com/chenyl-cloud/ResearchFlow/releases/tag/v1.2.1) · 2026-12-26
 
 ### 从打开首页到核对原句
 
